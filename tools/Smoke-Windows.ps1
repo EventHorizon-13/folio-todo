@@ -10,7 +10,14 @@ $themeProp=Get-ItemProperty -Path $themeKey -Name AppsUseLightTheme -ErrorAction
 $prevTheme=if($themeProp){$themeProp.AppsUseLightTheme}else{$null}
 function Set-TestTheme([int]$v){New-ItemProperty -Path $themeKey -Name AppsUseLightTheme -Value $v -PropertyType DWord -Force|Out-Null}
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CaptureFolio { [StructLayout(LayoutKind.Sequential)] public struct R {public int L,T,Rt,B;} [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint data,UIntPtr extra); }'
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CaptureFolio { [StructLayout(LayoutKind.Sequential)] public struct R {public int L,T,Rt,B;} [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint data,UIntPtr extra);
+ public delegate bool EnumChildProc(IntPtr h,IntPtr p); [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h,EnumChildProc proc,IntPtr p);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,ref R l);
+ [StructLayout(LayoutKind.Sequential)] public struct P {public int X,Y;}
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref P p);
+ public static P FirstRowPoint(IntPtr main,bool star) {IntPtr found=IntPtr.Zero;EnumChildWindows(main,delegate(IntPtr h,IntPtr p){var s=new System.Text.StringBuilder(64);GetClassName(h,s,64);if(IsWindowVisible(h)&&s.ToString().Equals("ListBox",StringComparison.OrdinalIgnoreCase)){found=h;return false;}return true;},IntPtr.Zero);if(found==IntPtr.Zero)throw new Exception("No visible task listbox"); R r=new R();if(SendMessage(found,0x0198,IntPtr.Zero,ref r).ToInt64()<0)throw new Exception("No visible row");P point=new P();point.X=star?r.Rt-24:r.L+22;point.Y=(r.T+r.B)/2;if(!ClientToScreen(found,ref point))throw new Exception("Cannot locate row");return point;} }'
 function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
  [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,$width,$height,0x14)
  Start-Sleep -Milliseconds 550
@@ -56,10 +63,12 @@ try{
  # first task begins ~150px under window top. Search known title by selecting list row via click.
  [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,485,686,0x14)
  Start-Sleep -Milliseconds 400
- $r=New-Object 'CaptureFolio+R';[void][CaptureFolio]::GetWindowRect($app.MainWindowHandle,[ref]$r)
- [void][CaptureFolio]::SetCursorPos($r.Rt-57,$r.T+163);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ Capture 'folio-windows-light-beforeclick.png' 485 686 $false
+ $point=[CaptureFolio]::FirstRowPoint($app.MainWindowHandle,$true);Write-Output "Star hit at $($point.X),$($point.Y)"
+ [void][CaptureFolio]::SetCursorPos($point.X,$point.Y);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 450
  if(!(Entries|Where-Object {$_.Priority -eq 'high'})){throw 'Clicking star did not save importance'}
- [void][CaptureFolio]::SetCursorPos($r.L+45,$r.T+163);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ $point=[CaptureFolio]::FirstRowPoint($app.MainWindowHandle,$false)
+ [void][CaptureFolio]::SetCursorPos($point.X,$point.Y);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 450
  if(!(Entries|Where-Object {$_.Done -eq $true})){throw 'Clicking round control did not save completion'}
  Capture 'folio-windows-light-narrow.png' 485 686 $false
  $app.Refresh()

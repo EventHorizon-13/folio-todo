@@ -42,6 +42,8 @@ jobs:
       - shell: pwsh
         run: ./tools/tests/Test-UpdateWindows.ps1
       - shell: pwsh
+        run: ./tools/tests/Test-OpenListAutoWindows.ps1
+      - shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: ./tools/Pack-Release.ps1 -Tag $env:RELEASE_TAG

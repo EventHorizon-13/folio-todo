@@ -26,6 +26,8 @@ jobs:
       - shell: pwsh
         run: ./tools/tests/Test-UpdateWindows.ps1
       - shell: pwsh
+        run: ./tools/tests/Test-OpenListAutoWindows.ps1
+      - shell: pwsh
         run: |
           $s=Get-Content internal/updater/update.go -Raw
           if($s -notmatch '(?m)^var Current = "([0-9]+\.[0-9]+\.[0-9]+)"'){throw 'Missing release version'}
