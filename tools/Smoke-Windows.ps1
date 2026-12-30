@@ -15,40 +15,55 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h,int attr,out R r,int n);
+ public static bool VisibleFrame(IntPtr h,out R r) {return DwmGetWindowAttribute(h,9,out r,Marshal.SizeOf(typeof(R)))==0;}
+ [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll",EntryPoint="SendMessageW")] public static extern IntPtr SendMessagePoint(IntPtr h,uint m,IntPtr w,IntPtr l);
+ public static int Hit(IntPtr h,int x,int y) {return SendMessagePoint(h,0x0084,IntPtr.Zero,(IntPtr)(unchecked((int)((uint)(ushort)x | ((uint)(ushort)y<<16))))).ToInt32();}
+
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,string l,uint flags,uint ms,out IntPtr result);
  public static void NotifySystemTheme(IntPtr h) {IntPtr result;SendMessageTimeout(h,0x001A,IntPtr.Zero,"ImmersiveColorSet",2,2000,out result);}
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,ref R l);
  [StructLayout(LayoutKind.Sequential)] public struct P {public int X,Y;}
  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref P p);
  public static P FirstRowPoint(IntPtr main,bool star) {IntPtr found=IntPtr.Zero;EnumChildWindows(main,delegate(IntPtr h,IntPtr p){var s=new System.Text.StringBuilder(64);GetClassName(h,s,64);if(IsWindowVisible(h)&&s.ToString().Equals("ListBox",StringComparison.OrdinalIgnoreCase)){found=h;return false;}return true;},IntPtr.Zero);if(found==IntPtr.Zero)throw new Exception("No visible task listbox"); R r=new R();if(SendMessage(found,0x0198,IntPtr.Zero,ref r).ToInt64()<0)throw new Exception("No visible row");P point=new P();point.X=star?r.Rt-24:r.L+22;point.Y=(r.T+r.B)/2;if(!ClientToScreen(found,ref point))throw new Exception("Cannot locate row");return point;} }'
+function Bounds([IntPtr]$h){$r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect($h,[ref]$r)){throw 'Cannot measure test HWND'};return $r}
+function Assert-Bounds($before,$after){if($before.L -ne $after.L -or $before.T -ne $after.T -or $before.Rt -ne $after.Rt -or $before.B -ne $after.B){throw 'Theme change moved or resized the visible window'}}
 function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
- [void][CaptureFolio]::SetWindowPos( $hwnd,[IntPtr]::Zero,20,20,$width,$height,0x14)
+ # Do not resize for the same nominal size. This specifically verifies live
+ # non-client color changes without user/window geometry interaction.
+ $before=Bounds $hwnd
+ if($width -gt 0 -and ($before.Rt-$before.L -ne $width -or $before.B-$before.T -ne $height)){
+  [void][CaptureFolio]::SetWindowPos($hwnd,[IntPtr]::Zero,20,20,$width,$height,0x14);$before=Bounds $hwnd
+ }
  [void][CaptureFolio]::SetCursorPos(2,2)
  Start-Sleep -Milliseconds 900
- $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect( $hwnd,[ref]$r)){throw 'Cannot measure test window'}
+ Assert-Bounds $before (Bounds $hwnd)
+ $r=New-Object 'CaptureFolio+R'
+ if(![CaptureFolio]::VisibleFrame($hwnd,[ref]$r)){throw 'Cannot obtain native DWM frame bounds'}
+ if([CaptureFolio]::GetForegroundWindow() -ne $hwnd){throw 'App is not the foreground window; cannot verify DWM screenshot'}
+ # Crop directly to native visible frame, excluding the transparent resize
+ # margins and other desktop content; these are real compositor pixels.
  $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
  try{
-  $source='PrintWindow'
-  # Real DWM screen pixels reflect the compositor-drawn caption. Some hosted
-  # Windows sessions forbid direct screen capture; fall back to window-only.
-  # Only attempt screen capture when the application's HWND is foreground.
-  $screenOK=$false
-  $x=$im.Width-29;$y=100
-  if([CaptureFolio]::GetForegroundWindow() -eq $hwnd){
-   try{$g.CopyFromScreen($r.L,$r.T,0,0,$im.Size)
-   $pixel=$im.GetPixel($x,$y);$avg=($pixel.R+$pixel.G+$pixel.B)/3
-   # Sample app's specific surface RGB, not just brightness, and verify size.
-   $screenOK=$pixel.R -ge 20 -and (($expectedDark -and $avg -gt 20 -and $avg -lt 55) -or (!$expectedDark -and $avg -gt 225))
-   if($screenOK){$source='DWM screen'} }catch{}
-  }
-  if(!$screenOK){$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow( $hwnd,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}}
+  $g.CopyFromScreen($r.L,$r.T,0,0,$im.Size)
   if($Path){$im.Save([IO.Path]::GetFullPath($Path),[System.Drawing.Imaging.ImageFormat]::Png)}
-  $px=$im.GetPixel($x,$y)
-  $lum=($px.R+$px.G+$px.B)/3
-  if(($expectedDark -and ($lum -gt 112 -or $lum -lt 10)) -or (!$expectedDark -and $lum -lt 150)){throw "Live theme pixel check failed at $width x $height : $lum dark=$expectedDark"}
-  Write-Output ("Theme capture: {0}x{1}; sample={2}; dark={3}; capture={4}" -f $im.Width,$im.Height,$lum,$expectedDark,$source)
+  $px=$im.GetPixel($im.Width-29,100);$lum=($px.R+$px.G+$px.B)/3
+  $caption=$im.GetPixel([int]($im.Width/2),14);$capLum=($caption.R+$caption.G+$caption.B)/3
+  Write-Output ("Theme capture: {0}x{1}; client={2}; caption={3}; dark={4}; capture=DWM screen" -f $im.Width,$im.Height,$lum,$capLum,$expectedDark)
+  if(($expectedDark -and ($lum -gt 112 -or $lum -lt 10)) -or (!$expectedDark -and $lum -lt 150)){throw 'Live client theme pixel check failed'}
+  if(($expectedDark -and $capLum -gt 105) -or (!$expectedDark -and $capLum -lt 160)){throw 'Native titlebar still has opposite theme'}
  }finally{$g.Dispose();$im.Dispose()}
 }
+function Switch-Theme([int]$v){$b=Bounds $hwnd;Set-TestTheme $v;Start-Sleep -Milliseconds 2700;Assert-Bounds $b (Bounds $hwnd);if($app.MainWindowHandle -ne $hwnd){throw 'Theme change replaced native HWND'}}
+function Hit-Point([int]$hit){
+ $r=New-Object 'CaptureFolio+R';[void][CaptureFolio]::VisibleFrame($hwnd,[ref]$r)
+ for($x=$r.Rt-15;$x -ge $r.L+6;$x-=4){if([CaptureFolio]::Hit($hwnd,$x,$r.T+14) -eq $hit){return @($x,$r.T+14)}}
+ throw "Native titlebar hit region missing: $hit"
+}
+function Click-Point($pt){[void][CaptureFolio]::SetCursorPos($pt[0],$pt[1]);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+
 function Entries {if(!(Test-Path (Join-Path $dir events))){return @()};return @(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Changes } | ForEach-Object { $_.Data })}
 function Keys([string]$s,[int]$ms=250){$w.SendKeys($s);Start-Sleep -Milliseconds $ms}
 try{
@@ -100,11 +115,32 @@ try{
  if(!(Entries|Where-Object {$_.Done -eq $true})){throw 'Clicking round control did not save completion'}
  Capture 'folio-windows-light-narrow.png' 485 686 $false
  $app.Refresh()
- Set-TestTheme 0;Start-Sleep -Milliseconds 2700
+ Switch-Theme 0
  Capture 'folio-windows-dark-narrow.png' 485 686 $true
  Capture 'folio-windows-dark-wide.png' 980 700 $true
- Set-TestTheme 1;Start-Sleep -Milliseconds 2700
+ Switch-Theme 1
  Capture 'folio-windows-light-wide.png' 980 700 $false
+ # Native non-client hit test paths: system menu, drag, minimize, maximize,
+ # close remain system-owned, and actual max/restore works across theme changes.
+ foreach($hit in @(2,3,8,9,20)){[void](Hit-Point $hit)}
+ $normal=Bounds $hwnd
+ Click-Point (Hit-Point 9);Start-Sleep -Milliseconds 500
+ if(![CaptureFolio]::IsZoomed($hwnd)){throw 'Native maximize caption button failed'}
+ Switch-Theme 0
+ Capture 'folio-windows-dark-maximized.png' 0 0 $true
+ if(![CaptureFolio]::IsZoomed($hwnd)){throw 'Theme change lost maximized state'}
+ Switch-Theme 1
+ Capture 'folio-windows-light-maximized.png' 0 0 $false
+ Click-Point (Hit-Point 9);Start-Sleep -Milliseconds 550
+ if([CaptureFolio]::IsZoomed($hwnd)){throw 'Native restore caption button failed'}
+ Assert-Bounds $normal (Bounds $hwnd)
+ Click-Point (Hit-Point 8);Start-Sleep -Milliseconds 500
+ if(![CaptureFolio]::IsIconic($hwnd)){throw 'Native minimize caption button failed'}
+ if(!$w.AppActivate($app.Id)){throw 'Cannot restore native app after minimize'}
+ Start-Sleep -Milliseconds 500
+ if([CaptureFolio]::IsIconic($hwnd)){throw 'Activate did not restore minimized window'}
+ Keys '% ' 350;Keys '{ESC}' 250
+ Write-Output 'PASS: real caption dark/light at fixed size and maximized; native titlebar hit regions and min/max/restore.'
  if($Screenshot){Copy-Item 'folio-windows-dark-narrow.png' $Screenshot -Force}
  $app.Refresh()
  $moduleNames=@($app.Modules|ForEach-Object {$_.ModuleName})

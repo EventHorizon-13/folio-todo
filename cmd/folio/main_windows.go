@@ -89,6 +89,7 @@ func main() {
 	defer cancel()
 	refreshLists(true)
 	mainW.Show()
+	styleTitle(mainW)
 	responsive()
 	signalReady()
 	input.SetFocus()

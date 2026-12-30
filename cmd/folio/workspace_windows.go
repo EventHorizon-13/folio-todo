@@ -172,25 +172,46 @@ func styleNative(w walk.Window, flat bool) {
 	}
 	win.SetWindowTheme(w.Handle(), windows.StringToUTF16Ptr(theme), nil)
 }
+
+// The native Win32 non-client area owns titlebar buttons, system menu, move,
+// resize and Snap. Windows 11 supports explicit caption colors. On older DWM
+// builds the immersive-color flag changes the attributes but can leave the old
+// frame bitmap cached until the window geometry is recalculated. Recompute that
+// frame with two no-paint SetWindowPos calls and restore the exact outer bounds;
+// no style bits, control identities, activation or layout change for the user.
 func styleTitle(w walk.Window) {
+	h := w.Handle()
 	v := uint32(0)
 	if darkMode {
 		v = 1
 	}
+	legacy := true
 	if dwm.Find() == nil {
-		r, _, _ := dwm.Call(uintptr(w.Handle()), 20, uintptr(unsafe.Pointer(&v)), 4)
+		r, _, _ := dwm.Call(uintptr(h), 20, uintptr(unsafe.Pointer(&v)), 4)
 		if r != 0 {
-			dwm.Call(uintptr(w.Handle()), 19, uintptr(unsafe.Pointer(&v)), 4)
+			dwm.Call(uintptr(h), 19, uintptr(unsafe.Pointer(&v)), 4)
 		}
 		caption := uint32(bg)
 		textColor := uint32(ink)
-		dwm.Call(uintptr(w.Handle()), 35, uintptr(unsafe.Pointer(&caption)), 4)
-		dwm.Call(uintptr(w.Handle()), 36, uintptr(unsafe.Pointer(&textColor)), 4)
+		cr, _, _ := dwm.Call(uintptr(h), 35, uintptr(unsafe.Pointer(&caption)), 4)
+		tr, _, _ := dwm.Call(uintptr(h), 36, uintptr(unsafe.Pointer(&textColor)), 4)
+		legacy = cr != 0 || tr != 0 || windows.RtlGetVersion().BuildNumber < 22000
 	}
-	win.SetWindowPos(w.Handle(), 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
-	win.RedrawWindow(w.Handle(), nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
-	// Wait for the compositor to accept the native attribute update. Do not
-	// simulate activation, repaint the non-client controls, or resize the frame.
+	if legacy && win.IsWindowVisible(h) && !win.IsIconic(h) {
+		var rc win.RECT
+		if win.GetWindowRect(h, &rc) && rc.Right-rc.Left > 4 && rc.Bottom-rc.Top > 4 {
+			width, height := rc.Right-rc.Left, rc.Bottom-rc.Top
+			wasBusy := responsiveBusy
+			responsiveBusy = true
+			flags := uint32(win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER | win.SWP_NOACTIVATE | win.SWP_NOREDRAW | win.SWP_NOSENDCHANGING)
+			// Shrinking first avoids spilling an edge onto an adjacent monitor.
+			win.SetWindowPos(h, 0, 0, 0, width-1, height, flags)
+			win.SetWindowPos(h, 0, 0, 0, width, height, flags|win.SWP_FRAMECHANGED)
+			responsiveBusy = wasBusy
+		}
+	}
+	win.SetWindowPos(h, 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
+	win.RedrawWindow(h, nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
 	if dwmFlush.Find() == nil {
 		dwmFlush.Call()
 	}
@@ -201,7 +222,6 @@ func applyWorkspaceTheme(d bool) {
 	if mainW == nil {
 		return
 	}
-	styleTitle(mainW)
 	for _, w := range []walk.Window{mainW, taskPanel, header, emptyState, items, status} {
 		background(w, bg)
 	}
@@ -223,6 +243,7 @@ func applyWorkspaceTheme(d bool) {
 	createListButton.Invalidate()
 	plusButton.Invalidate()
 	targetButton.Invalidate()
+	styleTitle(mainW)
 }
 func refreshCueColor() {
 	if input != nil {
