@@ -1,0 +1,97 @@
+name: Publish verified stable release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag (for example v0.1.1)
+        required: true
+        type: string
+      confirmation:
+        description: Type PUBLISH to create a public stable release
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'PUBLISH'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.4'
+          cache: false
+      - shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if($env:RELEASE_TAG -notmatch '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'){throw 'Invalid release tag'}
+          if((Get-Content internal/updater/update.go -Raw) -notmatch ('(?m)^var Current = "'+[regex]::Escape($env:RELEASE_TAG.Substring(1))+'"')){throw 'Version mismatch'}
+      - run: go test -mod=vendor ./internal/... ./cmd/folio -v
+      - shell: pwsh
+        run: ./tools/tests/Test-Export.ps1
+      - shell: pwsh
+        run: ./build.ps1
+      - shell: pwsh
+        run: ./tools/Smoke-Windows.ps1 -Screenshot folio-windows-smoke.png
+      - shell: pwsh
+        run: ./tools/tests/Test-UpdateWindows.ps1
+      - shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: ./tools/Pack-Release.ps1 -Tag $env:RELEASE_TAG
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-stable-assets
+          path: publish/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-windows-evidence
+          path: |
+            folio-windows-smoke.png
+            folio-windows-metrics.json
+  publish:
+    needs: verify
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-stable-assets
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXACT_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = 'EventHorizon-13/folio-todo'
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          ver="${RELEASE_TAG#v}"
+          sha256sum -c SHA256SUMS.txt
+          test -f Folio-Windows-x64.exe
+          test -f "Folio-$ver-Windows-x64.zip"
+          test -f "Folio-$ver-source.zip"
+          unzip -t "Folio-$ver-Windows-x64.zip"
+          unzip -t "Folio-$ver-source.zip"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing overwrite.'; exit 1
+          fi
+          # Atomically create a lightweight tag; if an earlier attempt did so,
+          # reuse it only when it names the identical tested commit.
+          if ! gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$EXACT_COMMIT"; then
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$EXACT_COMMIT"
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.type)" = commit
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --target "$EXACT_COMMIT" --title "Folio $ver" --generate-notes --latest \
+            Folio-Windows-x64.exe "Folio-$ver-Windows-x64.zip" "Folio-$ver-source.zip" SHA256SUMS.txt
+          gh release view "$RELEASE_TAG" --json url,tagName,isDraft,isPrerelease,assets

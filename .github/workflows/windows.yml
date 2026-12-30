@@ -25,6 +25,18 @@ jobs:
         run: ./tools/Smoke-Windows.ps1 -Screenshot folio-windows-smoke.png
       - shell: pwsh
         run: ./tools/tests/Test-UpdateWindows.ps1
+      - shell: pwsh
+        run: |
+          $s=Get-Content internal/updater/update.go -Raw
+          if($s -notmatch '(?m)^var Current = "([0-9]+\.[0-9]+\.[0-9]+)"'){throw 'Missing release version'}
+          $ver=$Matches[1]
+          ./tools/Pack-Release.ps1 -Tag "v$ver"
+          $d=Join-Path $env:RUNNER_TEMP 'folio-package-check'
+          Expand-Archive -LiteralPath "publish/Folio-$ver-Windows-x64.zip" -DestinationPath $d
+          if((Get-FileHash "publish/Folio-Windows-x64.exe").Hash -ne (Get-FileHash "$d/Folio-$ver/Folio.exe").Hash){throw 'Packaged executable differs'}
+          if(!(Test-Path "$d/Folio-$ver/tools/Export-MicrosoftTodo.ps1") -or !(Test-Path "$d/Folio-$ver/LICENSE")){throw 'Missing accompanying files'}
+          Expand-Archive -LiteralPath "publish/Folio-$ver-source.zip" -DestinationPath $d
+          if(!(Test-Path "$d/Folio-$ver-source/internal/updater/update.go")){throw 'Source archive incomplete'}
       - uses: actions/upload-artifact@v4
         with:
           name: folio-windows-verified
@@ -32,3 +44,4 @@ jobs:
             Folio.exe
             folio-windows-smoke.png
             folio-windows-metrics.json
+            publish/*

@@ -31,3 +31,6 @@
 ## 开源与构建
 源代码按 MPL-2.0 提供；三方代码保留各自许可证。无需购买编译依赖。基于 JamesClonk/go-todotxt 的实际解析、项目与完成逻辑，上层新建销售列表、Win32 前端和 WebDAV 同步。界面使用 BSD 许可 Walk 原生 Win32 控件，已从所附 UI 代码剔除 WebView 控件及其消息路由。**没有 Electron、WebView2、浏览器组件或 Qt 运行时**。见 THIRD-PARTY.md。
 Windows x64 + Go 1.24.4 或相应兼容版本，在源码根目录运行 build.ps1（vendored 离线构建，不要重新 go mod vendor，否则会覆盖已剪裁的 Walk）。运行 go test ./internal/... 进行数据与同步回归；tools/Smoke-Windows.ps1 是 Windows 图形交互测试，使用临时合成数据目录，不读取真实账户。
+
+## 发布维护
+普通 push 仅编译、验收、打包，不发布。发布者在 GitHub Actions 手动选择 “Publish verified stable release”，输入与代码一致的 vX.Y.Z 及 PUBLISH，才会重新完整验收并上传正式 Release（原始 EXE、可运行 ZIP、对应 MPL 源码 ZIP、SHA256SUMS）。
