@@ -72,7 +72,44 @@ try{
    throw 'App window missing'
  }
  $w=New-Object -ComObject WScript.Shell
- function Add-Task($p,[string]$title){if(!$w.AppActivate($p.Id)){throw 'GUI activation failed'};Start-Sleep -Milliseconds 250;$w.SendKeys('^n');Start-Sleep -Milliseconds 120;$w.SendKeys($title);$w.SendKeys('{ENTER}')}
+ Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class FolioFocus {
+ [StructLayout(LayoutKind.Sequential)] struct R { public int L,T,Rt,B; }
+ [StructLayout(LayoutKind.Sequential)] struct G { public int size,flags; public IntPtr active,focus,capture,menu,move,caret; public R caretr; }
+ [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid,ref G g);
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,StringBuilder b,uint flags,uint timeout,out IntPtr result);
+ public static IntPtr Edit(IntPtr owner) {
+  var g=new G(); g.size=Marshal.SizeOf(typeof(G));
+  if(GetForegroundWindow()!=owner || !GetGUIThreadInfo(0,ref g) || g.focus==IntPtr.Zero) return IntPtr.Zero;
+  var s=new StringBuilder(32); GetClassName(g.focus,s,s.Capacity);
+  return s.ToString()=="Edit" ? g.focus : IntPtr.Zero;
+ }
+ public static string Text(IntPtr edit) {
+  var s=new StringBuilder(1024); IntPtr n;
+  return SendMessageTimeout(edit,0x000D,(IntPtr)s.Capacity,s,2,1000,out n)==IntPtr.Zero ? "" : s.ToString();
+ }
+}
+"@
+ function Add-Task($p,[string]$title){
+   if(!$w.AppActivate($p.Id)){throw 'GUI activation failed'}
+   Start-Sleep -Milliseconds 250
+   # Deliberately enter by native keyboard. Wait until Ctrl+N truly selected
+   # the native Edit HWND, then paste and verify draft before committing.
+   $edit=[IntPtr]::Zero
+   for($i=0;$i -lt 8;$i++){$w.SendKeys('^n');Start-Sleep -Milliseconds 220;$edit=[FolioFocus]::Edit($p.MainWindowHandle);if($edit -ne [IntPtr]::Zero){break}}
+   if($edit -eq [IntPtr]::Zero){throw 'GUI did not focus native task input'}
+   Set-Clipboard -Value $title
+   $w.SendKeys('^a');$w.SendKeys('^v')
+   $entered=$false
+   for($i=0;$i -lt 20;$i++){Start-Sleep -Milliseconds 100;if([FolioFocus]::Edit($p.MainWindowHandle) -eq $edit -and [FolioFocus]::Text($edit) -eq $title){$entered=$true;break}}
+   if(!$entered){throw 'Native input interrupted while synchronizing'}
+   $w.SendKeys('{ENTER}')
+ }
  function Has-Task([string]$dir,[string]$title){if(!(Test-Path $dir)){return $false};$x=@(Get-ChildItem $dir -Filter '*.json' -File|ForEach-Object { try{(Get-Content $_.FullName -Raw -Encoding UTF8|ConvertFrom-Json).Changes.Data}catch{} }|Where-Object {$_.Title -eq $title});return $x.Count -gt 0}
  function Eventually([scriptblock]$predicate,[int]$seconds,[string]$reason){for($i=0;$i -lt $seconds*2;$i++){if(&$predicate){return};Start-Sleep -Milliseconds 500};throw $reason}
  $A=Start-TestApp 'client-a'
@@ -83,7 +120,7 @@ try{
  # Real server outage; app must save locally and later retry, without manual sync.
  $server.Kill();[void]$server.WaitForExit(4000);$server=$null
  Add-Task $A 'auto-offline-task'
- Eventually {Has-Task (Join-Path $root 'client-a\events') 'auto-offline-task'} 8 'Offline edit lost'
+ Eventually {Has-Task (Join-Path $root 'client-a\events') 'auto-offline-task'} 12 'Offline edit did not persist after confirmed native input'
  Start-Sleep -Seconds 4
  if(Has-Task $serverDir 'auto-offline-task'){throw 'Offline fixture invalid'}
  Start-TestServer

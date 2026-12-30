@@ -600,7 +600,16 @@ func runSync() {
 		mainW.Synchronize(func() {
 			syncing = false
 			schedule.Finish(time.Now(), e == nil)
-			refreshLists(false)
+			// A pure upload/retry only changes the sync indicator. Rebasing every
+			// native list model can interrupt an in-progress entry when the sync
+			// result arrives. Refresh only when new remote records were accepted.
+			if res.Pulled > 0 {
+				wasTyping := input.Focused()
+				refreshLists(false)
+				if wasTyping && taskPanel.Visible() {
+					input.SetFocus()
+				}
+			}
 			if e != nil {
 				status.SetText("离线或连接失败 · 将自动重试")
 				status.SetToolTipText(e.Error())
