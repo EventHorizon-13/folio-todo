@@ -25,9 +25,10 @@ type colors struct{ surface, rail, card, hover, selected, text, secondary, blue,
 func rgb(v uint32) walk.Color { return walk.RGB(byte(v>>16), byte(v>>8), byte(v)) }
 
 var light = colors{rgb(0xF3F5F7), rgb(0xFDFDFE), rgb(0xFFFFFF), rgb(0xEAF0F8), rgb(0xE0EAF8), rgb(0x24272B), rgb(0x616B76), rgb(0x2866B2), rgb(0xE4E8ED)}
-var dark = colors{rgb(0x1D1D20), rgb(0x252529), rgb(0x2A2A2F), rgb(0x34343A), rgb(0x3A3C45), rgb(0xF3F3F5), rgb(0xADB6C1), rgb(0x9ABDE5), rgb(0x494A50)}
+var dark = colors{rgb(0x1D1D20), rgb(0x252529), rgb(0x2A2A2F), rgb(0x34343A), rgb(0x3A3C45), rgb(0xF3F3F5), rgb(0xADB6C1), rgb(0x91A9BD), rgb(0x494A50)}
 var paintPalette colors
 var darkMode bool
+var inputHint, findHint, settingHint bool
 var themeMode = "system"
 var navPanel, taskPanel, addPanel, searchPanel *walk.Composite
 var header, navHeader, plusButton, targetButton, createListButton, emptyState *walk.CustomWidget
@@ -180,8 +181,15 @@ func styleTitle(w walk.Window) {
 		if r != 0 {
 			dwm.Call(uintptr(w.Handle()), 19, uintptr(unsafe.Pointer(&v)), 4)
 		}
+		caption := uint32(bg)
+		textColor := uint32(ink)
+		dwm.Call(uintptr(w.Handle()), 35, uintptr(unsafe.Pointer(&caption)), 4)
+		dwm.Call(uintptr(w.Handle()), 36, uintptr(unsafe.Pointer(&textColor)), 4)
 	}
+	win.SetWindowPos(w.Handle(), 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
+	win.RedrawWindow(w.Handle(), nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
 }
+
 func applyWorkspaceTheme(d bool) {
 	updatePalette(d)
 	if mainW == nil {
@@ -197,8 +205,7 @@ func applyWorkspaceTheme(d bool) {
 	for _, w := range []walk.Window{addPanel, input, plusButton, targetButton, searchPanel, find} {
 		background(w, paintPalette.card)
 	}
-	input.SetTextColor(ink)
-	find.SetTextColor(ink)
+	refreshCueColor()
 	status.SetTextColor(muted)
 	for _, w := range []walk.Window{items, sidebar, input, find} {
 		styleNative(w, true)
@@ -210,6 +217,45 @@ func applyWorkspaceTheme(d bool) {
 	createListButton.Invalidate()
 	plusButton.Invalidate()
 	targetButton.Invalidate()
+}
+func refreshCueColor() {
+	if input != nil {
+		if inputHint {
+			input.SetTextColor(muted)
+		} else {
+			input.SetTextColor(ink)
+		}
+	}
+	if find != nil {
+		if findHint {
+			find.SetTextColor(muted)
+		} else {
+			find.SetTextColor(ink)
+		}
+	}
+}
+func cue(w *walk.LineEdit, label string, active *bool) {
+	if settingHint {
+		return
+	}
+	settingHint = true
+	defer func() { settingHint = false }()
+	if w.Focused() {
+		if *active {
+			*active = false
+			w.SetText("")
+		}
+	} else if strings.TrimSpace(w.Text()) == "" {
+		*active = true
+		w.SetText(label)
+	}
+	refreshCueColor()
+}
+func queryFilter() string {
+	if findHint {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(find.Text()))
 }
 func styleDialog(d *walk.Dialog) {
 	styleTitle(d)
@@ -247,7 +293,16 @@ func styleDialog(d *walk.Dialog) {
 	}
 }
 func icon(c *walk.Canvas, name string, x, y, size int, color walk.Color, filled bool) {
-	p, e := walk.NewCosmeticPen(walk.PenSolid, color)
+	brush, e := walk.NewSolidColorBrush(color)
+	if e != nil {
+		return
+	}
+	defer brush.Dispose()
+	width := 1
+	if name == "circle" || name == "check" || name == "sync" || name == "star" {
+		width = 2
+	}
+	p, e := walk.NewGeometricPen(walk.PenSolid, width, brush)
 	if e != nil {
 		return
 	}
@@ -324,16 +379,25 @@ func icon(c *walk.Canvas, name string, x, y, size int, color walk.Color, filled 
 			l(10, v, 20, v)
 		}
 	case "sync":
-		l(5, 9, 7, 5)
-		l(7, 5, 17, 5)
-		l(17, 5, 20, 8)
-		l(20, 8, 20, 12)
-		l(20, 8, 15, 8)
-		l(19, 15, 17, 19)
-		l(17, 19, 7, 19)
-		l(7, 19, 4, 16)
-		l(4, 16, 4, 12)
-		l(4, 16, 9, 16)
+		// Two 130-degree circular arcs, with right-angle arrowheads at tangent endpoints.
+		arc := func(start, end float64) {
+			var prev walk.Point
+			for i := 0; i <= 12; i++ {
+				a := (start + (end-start)*float64(i)/12) * math.Pi / 180
+				cur := walk.Point{x + size/2 + int(math.Round(float64(size)*.32*math.Cos(a))), y + size/2 + int(math.Round(float64(size)*.32*math.Sin(a)))}
+				if i > 0 {
+					c.DrawLine(p, prev, cur)
+				}
+				prev = cur
+			}
+		}
+		arc(205, 335)
+		arc(25, 155)
+		l(20, 4, 20, 10)
+		l(14, 10, 20, 10)
+		l(4, 20, 4, 14)
+		l(10, 14, 4, 14)
+
 	case "chevron":
 		l(6, 9, 12, 15)
 		l(12, 15, 18, 9)
@@ -664,10 +728,7 @@ func popup(xs []popupItem) {
 }
 func chooseTarget() {
 	a := make([]popupItem, 0, len(lists))
-	for _, r := range lists {
-		if r.ID == "" || r.Archived {
-			continue
-		}
+	add := func(r engine.Versioned) {
 		id := r.ID
 		name := r.Title
 		if id == destination() {
@@ -675,9 +736,20 @@ func chooseTarget() {
 		}
 		a = append(a, popupItem{name, func() { targetList = id; targetButton.Invalidate(); input.SetFocus() }})
 	}
+	for _, r := range lists {
+		if r.ID == engine.Inbox && !r.Archived {
+			add(r)
+		}
+	}
+	for _, r := range lists {
+		if r.ID != engine.Inbox && r.ID != "" && !r.Archived {
+			add(r)
+		}
+	}
 	a = append(a, popupItem{"", nil}, popupItem{"新建列表…", func() { editList(false) }})
 	popup(a)
 }
+
 func showMore() {
 	a := []popupItem{{"自动同步设置…", configSync}, {"立即同步   Ctrl+R", syncNow}, {"检查更新   Ctrl+U", checkUpdate}, {"", nil}, {"导入任务…   Ctrl+O", importFile}, {"完整备份…   Ctrl+B", backup}, {"", nil}, {"外观：" + modeLabel("system"), func() { setThemeMode("system") }}, {"外观：" + modeLabel("light"), func() { setThemeMode("light") }}, {"外观：" + modeLabel("dark"), func() { setThemeMode("dark") }}, {"", nil}, {"新建列表   Ctrl+L", func() { editList(false) }}}
 	if !engine.IsSmart(current) {
@@ -827,8 +899,8 @@ func createWorkspace() error {
 					toggleNav()
 				}
 			}},
-			Composite{AssignTo: &searchPanel, MinSize: fixed(36), MaxSize: fixed(36), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{LineEdit{AssignTo: &find, CueBanner: "搜索销售或列表", StretchFactor: 1, OnTextChanged: func() {
-				if !locked {
+			Composite{AssignTo: &searchPanel, MinSize: fixed(36), MaxSize: fixed(36), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{LineEdit{AssignTo: &find, StretchFactor: 1, OnTextChanged: func() {
+				if !locked && !settingHint {
 					refreshLists(false)
 				}
 			}, OnKeyDown: func(k walk.Key) {
@@ -855,14 +927,14 @@ func createWorkspace() error {
 			Composite{AssignTo: &addPanel, MinSize: fixed(48), MaxSize: fixed(48), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{
 				CustomWidget{AssignTo: &plusButton, MinSize: Size{Width: 36}, MaxSize: Size{Width: 36}, PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: drawPlus, OnMouseUp: func(x, y int, b walk.MouseButton) {
 					if b == walk.LeftButton {
-						if strings.TrimSpace(input.Text()) == "" {
+						if inputHint || strings.TrimSpace(input.Text()) == "" {
 							input.SetFocus()
 						} else {
 							addTask()
 						}
 					}
 				}, ToolTipText: "添加任务"},
-				LineEdit{AssignTo: &input, CueBanner: "添加任务", StretchFactor: 1, OnKeyDown: func(k walk.Key) {
+				LineEdit{AssignTo: &input, StretchFactor: 1, OnKeyDown: func(k walk.Key) {
 					if k == walk.KeyReturn {
 						addTask()
 					}
@@ -882,6 +954,13 @@ func createWorkspace() error {
 	for _, w := range []walk.Widget{sidebar, items, input, find} {
 		w.AsWidgetBase().GraphicsEffects().Clear()
 	}
+	if mark, e := walk.NewIconFromResourceId(2); e == nil {
+		mainW.SetIcon(mark)
+	}
+	input.FocusedChanged().Attach(func() { cue(input, "添加任务", &inputHint) })
+	find.FocusedChanged().Attach(func() { cue(find, "搜索销售或列表", &findHint) })
+	cue(input, "添加任务", &inputHint)
+	cue(find, "搜索销售或列表", &findHint)
 	applyWorkspaceTheme(darkMode)
 	mainW.SizeChanged().Attach(responsive)
 	responsive()

@@ -44,22 +44,33 @@ try{
  if(!$alive){throw 'No Folio main window'}
  if(!($w.AppActivate($app.Id))){throw 'Session has no foreground desktop'}
  Start-Sleep -Milliseconds 350
- Keys '^l' 400;Keys 'sales-fixture';Keys '{ENTER}' 550
+ Keys '^l' 400;Set-Clipboard -Value '测试销售甲';Keys '^v';Keys '{ENTER}' 550
  Keys '^n' 150;Keys 'smoke-task';Keys '{ENTER}' 700
  $entries=Entries
- $ls=@($entries|Where-Object {$_.Kind -eq 'list' -and $_.Title -eq 'sales-fixture'})
+ $ls=@($entries|Where-Object {$_.Kind -eq 'list' -and $_.Title -eq '测试销售甲'})
  $tsk=@($entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'smoke-task'})
  if($ls.Count -ne 1 -or $tsk.Count -ne 1 -or $tsk[0].List -ne $ls[0].ID){throw "GUI failed to create list/task: lists=$($ls.Count) tasks=$($tsk.Count)"}
  # Native chooser and real import confirmation.
- $csv=Join-Path $dir 'fixture.csv';[IO.File]::WriteAllText($csv,"id,title,list,done`r`n001,import-one,sales-import,false`r`n")
+ $csv=Join-Path $dir 'fixture.csv';[IO.File]::WriteAllText($csv,"id,title,list,done`r`n001,import-one,测试销售乙,false`r`n")
  Keys '^o' 600;Keys $csv;Keys '{ENTER}' 600;Keys '{ENTER}' 700
  if(!(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'import-one'})){throw 'Native import did not persist CSV task'}
- # Quick search in narrow layout; enter on first built-in view (My Day).
- Keys '^k' 500;Keys '^a';Keys '{BACKSPACE}';Keys '{ENTER}' 550
+ # Click the actual narrow hamburger to show navigation, then quick-search.
+ [void][CaptureFolio]::SetWindowPos($hwnd,[IntPtr]::Zero,20,20,485,686,0x14);Start-Sleep -Milliseconds 400
+ $r=New-Object 'CaptureFolio+R';[void][CaptureFolio]::GetWindowRect($hwnd,[ref]$r)
+ [void][CaptureFolio]::SetCursorPos($r.L+44,$r.T+58);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ Keys '^k' 300;Keys '^a';Keys '{BACKSPACE}';Keys '{ENTER}' 550
  Keys '^n' 100
- foreach($name in @('Review sample dimensions','Confirm delivery dates','Check drawing revision','Prepare sample quotation','Verify packing list')){Keys $name 50;Keys '{ENTER}' 170}
- $todayEntries=@(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'Review sample dimensions' -and $_.Day})
+ foreach($name in @('核对演示图纸尺寸','确认样件交付时间','复核模拟报价版本','确认演示订单的尺寸、数量、包装方式以及最终交付时间，等待模拟审批通过后再提交')){Set-Clipboard -Value $name;Keys '^v' 90;Keys '{ENTER}' 250}
+ $todayEntries=@(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq '核对演示图纸尺寸' -and $_.Day})
  if($todayEntries.Count -ne 1 -or $todayEntries[0].List -ne $ls[0].ID){throw 'My Day or salesperson destination not persisted'}
+ # Click native bottom category selector and choose the second synthetic salesperson.
+ [void][CaptureFolio]::GetWindowRect($hwnd,[ref]$r)
+ [void][CaptureFolio]::SetCursorPos($r.Rt-81,$r.B-43);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ Keys '{HOME}';Keys '{DOWN}';Keys '{DOWN}';Keys '{ENTER}' 300
+ foreach($name in @('检查样品数量','整理包装清单','准备演示交接记录')){Set-Clipboard -Value $name;Keys '^v' 90;Keys '{ENTER}' 250}
+ $second=@(Entries|Where-Object {$_.Kind -eq 'list' -and $_.Title -eq '测试销售乙'})
+ $third=@(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq '准备演示交接记录' -and $_.Day})
+ if($second.Count -ne 1 -or $third.Count -ne 1 -or $third[0].List -ne $second[0].ID){throw 'Bottom category selector did not assign correct salesperson'}
  # Star and round completion buttons are real clickable regions. At narrow layout
  # first task begins ~150px under window top. Search known title by selecting list row via click.
  [void][CaptureFolio]::SetWindowPos( $hwnd,[IntPtr]::Zero,20,20,485,686,0x14)
@@ -85,7 +96,7 @@ try{
  $children=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$app.Id) | ForEach-Object {$_.Name})
  if($bad.Count -or $children.Count){throw ("Unexpected browser module/child process: "+($bad -join ',')+' '+($children -join ','))}
  $samples=@(1..5|ForEach-Object {Start-Sleep -Milliseconds 600;$app.Refresh();[pscustomobject]@{workingSetMiB=[math]::Round($app.WorkingSet64/1MB,2);privateMiB=[math]::Round($app.PrivateMemorySize64/1MB,2)}})
- [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Seven synthetic tasks; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
+ [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Nine synthetic tasks including Chinese titles and a multi-line title; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
  Write-Output ("PASS: native GUI, quick list selection, My Day, star, completion, import, light/dark live, wide/narrow. Working set: {0:N1} MiB, private: {1:N1} MiB." -f ($app.WorkingSet64/1MB),($app.PrivateMemorySize64/1MB))
 }finally{
  if($app -and !$app.HasExited){$null=$app.CloseMainWindow();$null=$app.WaitForExit(2500);if(!$app.HasExited){$app.Kill()}}

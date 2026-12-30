@@ -107,7 +107,7 @@ func refreshLists(selectActive bool) {
 	}
 	locked = true
 	vs := store.Heads()
-	q := strings.ToLower(strings.TrimSpace(find.Text()))
+	q := queryFilter()
 	lists = nil
 	navRows = nil
 	for _, v := range smartRows {
@@ -246,6 +246,9 @@ func changed(c engine.Change) {
 	localChanged()
 }
 func addTask() {
+	if inputHint {
+		return
+	}
 	s := strings.TrimSpace(input.Text())
 	if s == "" {
 		return
@@ -351,6 +354,7 @@ func editList(rename bool) {
 	}
 	current = c.Data.ID
 	targetList = current
+	findHint = false
 	find.SetText("")
 	refreshLists(true)
 	localChanged()

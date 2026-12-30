@@ -22,22 +22,33 @@ try{
  & $bin --data $data admin set $pw *> (Join-Path $root 'init.log')
  if($LASTEXITCODE){throw 'OpenList initialization failed'}
  $cfgPath=Join-Path $data 'config.json';$cfg=Get-Content $cfgPath -Raw|ConvertFrom-Json
- $cfg.scheme.address='127.0.0.1';$cfg.scheme.http_port=52843;$cfg.scheme.https_port=-1
+ $cfg.scheme.address='127.0.0.1';$cfg.scheme.http_port=52843;$cfg.scheme.https_port=-1;$cfg.site_url="http://127.0.0.1:52843"
  $cfg|ConvertTo-Json -Depth 50|Set-Content $cfgPath -Encoding utf8NoBOM
  $endpoint='http://127.0.0.1:52843'
+ # Use the official CLI's generated admin token for isolated setup instead of retries on login.
+ $tokenLog=(& $bin --data $data admin token 2>&1 | Out-String)
+ if($tokenLog -notmatch '(?m)^Admin token:[ \t]*([^\s]+)'){throw 'OpenList admin utility did not produce token'}
+ $token=$Matches[1]
  function Start-TestServer{
-  $script:server=Start-Process $bin -ArgumentList @('--data',('"' + $data + '"'),'server') -RedirectStandardOutput (Join-Path $root 'server-out.log') -RedirectStandardError (Join-Path $root 'server-err.log') -PassThru
-  $ready=$false;for($i=0;$i -lt 60;$i++){Start-Sleep -Milliseconds 500;$server.Refresh();if($server.HasExited){throw 'OpenList server exited'};try{$r=Invoke-RestMethod -Method Post -Uri "$endpoint/api/auth/login" -ContentType 'application/json' -Body (@{username='admin';password=$pw}|ConvertTo-Json) -TimeoutSec 2;if($r.code -eq 200){$script:token=$r.data.token;$ready=$true;break}}catch{}}
-  if(!$ready){throw 'OpenList login did not become ready'}
+  $script:server=Start-Process $bin -ArgumentList @('--data',('"' + $data + '"'),'server','--log-std') -WorkingDirectory $root -RedirectStandardOutput (Join-Path $root 'server-out.log') -RedirectStandardError (Join-Path $root 'server-err.log') -PassThru
+  $ready=$false;$diagnostic='no response'
+  for($i=0;$i -lt 60;$i++){Start-Sleep -Milliseconds 350;$server.Refresh();if($server.HasExited){throw 'OpenList server exited'};try{
+     $ping=Invoke-RestMethod -NoProxy -Uri "$endpoint/ping" -TimeoutSec 2
+     if($ping -eq 'pong'){$ready=$true;break}else{$diagnostic='unexpected ping'}
+   }catch{$diagnostic=$_.Exception.Message}}
+  if(!$ready){$log=(Get-Content (Join-Path $root 'server-out.log') -Tail 12 -ErrorAction SilentlyContinue|Out-String);$log=$log.Replace($pw,'<redacted>').Replace($token,'<redacted>');Write-Output ($log -replace '(?i)(password(?: is)?:)\s*\S+','$1 <redacted>');throw "OpenList loopback not ready: $diagnostic"}
+  $test=Invoke-RestMethod -NoProxy -Uri "$endpoint/api/admin/storage/list" -Headers @{Authorization=$token} -TimeoutSec 3
+  if($test.code -ne 200){throw "OpenList isolated admin token error: $($test.code)"}
  }
+
  Start-TestServer
  $local=[ordered]@{mount_path='/fixture';driver='Local';order=0;cache_expiration=0;addition=(@{root_folder_path=$storage;directory_size=$false;thumbnail=$false;show_hidden=$true;mkdir_perm='777';recycle_bin_path='delete permanently';thumb_concurrency='16';video_thumb_pos='20%'}|ConvertTo-Json -Compress);webdav_policy='native_proxy';web_proxy=$false;disabled=$false;order_by='name';order_direction='asc';extract_folder='front'}
- $resp=Invoke-RestMethod -Method Post -Uri "$endpoint/api/admin/storage/create" -Headers @{Authorization=$token} -ContentType 'application/json' -Body ($local|ConvertTo-Json -Compress)
+ $resp=Invoke-RestMethod -NoProxy -Method Post -Uri "$endpoint/api/admin/storage/create" -Headers @{Authorization=$token} -ContentType 'application/json' -Body ($local|ConvertTo-Json -Compress)
  if($resp.code -ne 200){throw "OpenList Local storage creation error $($resp.message)"}
  # Restricted synthetic account: local upload/mkdir + WebDAV read/manage, no delete/admin.
  $syncPass='Folio-DAV-'+[guid]::NewGuid().ToString('N')
  $create=@{username='folio_fixture';password=$syncPass;base_path='/fixture';role=0;permission=776;disabled=$false}
- $resp=Invoke-RestMethod -Method Post -Uri "$endpoint/api/admin/user/create" -Headers @{Authorization=$token} -ContentType 'application/json' -Body ($create|ConvertTo-Json -Compress)
+ $resp=Invoke-RestMethod -NoProxy -Method Post -Uri "$endpoint/api/admin/user/create" -Headers @{Authorization=$token} -ContentType 'application/json' -Body ($create|ConvertTo-Json -Compress)
  if($resp.code -ne 200){throw "OpenList fixture account creation error $($resp.message)"}
  Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
  function Start-TestApp([string]$Name){

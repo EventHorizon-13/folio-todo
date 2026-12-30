@@ -7,4 +7,6 @@ Application-specific code: Mozilla Public License 2.0. Full corresponding applic
 * Go x/sys — https://go.googlesource.com/sys/+/refs/tags/v0.30.0 — BSD-3-Clause. Windows calls/DPAPI; see vendor/golang.org/x/sys/LICENSE and PATENTS.
 * govaluate — https://github.com/Knetic/govaluate/tree/v3.0.0 — MIT. Transitive declarative UI dependency. See vendor/gopkg.in/Knetic/govaluate.v3/LICENSE.
 * Go compiler/runtime/standard library v1.24.4 — https://go.dev/dl/ . BSD-style license included at GO-LICENSE; see docs/go-notices/ for additional incorporated standard-library notices.
-* akavel/rsrc v0.10.2 (build tool only) — https://github.com/akavel/rsrc . Used to compile tools/folio.manifest into the included native resource object; executable not distributed. Regenerate with rsrc -arch amd64 -manifest tools/folio.manifest -o cmd/folio/manifest_windows_amd64.syso.
+* akavel/rsrc v0.10.2 (build tool only) — https://github.com/akavel/rsrc . Used to compile tools/folio.manifest into the included native resource object; executable not distributed. Regenerate with rsrc -arch amd64 -manifest tools/folio.manifest -ico tools/folio.ico -o cmd/folio/manifest_windows_amd64.syso.
+
+* Folio application icon: original design, MPL-2.0; vector reference tools/folio-icon.svg and optional Pillow design-time generator tools/make-icon.py. No added runtime dependency.
