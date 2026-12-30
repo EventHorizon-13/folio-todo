@@ -19,6 +19,13 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
  public static bool VisibleFrame(IntPtr h,out R r) {return DwmGetWindowAttribute(h,9,out r,Marshal.SizeOf(typeof(R)))==0;}
  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
+ [DllImport("user32.dll",EntryPoint="GetWindowLongW")] public static extern int WindowStyle(IntPtr h,int index);
+ [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+ [StructLayout(LayoutKind.Sequential)] private struct GUI {public int size,flags;public IntPtr active,focus,capture,menu,move,caret;public R caretr;}
+ [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint t,ref GUI info);
+ public static bool HasSystemMenu(IntPtr hwnd) {uint p;uint t=GetWindowThreadProcessId(hwnd,out p);var g=new GUI();g.size=Marshal.SizeOf(typeof(GUI));return GetGUIThreadInfo(t,ref g) && (g.flags & 12)!=0;}
+
  [DllImport("user32.dll",EntryPoint="SendMessageW")] public static extern IntPtr SendMessagePoint(IntPtr h,uint m,IntPtr w,IntPtr l);
  public static int Hit(IntPtr h,int x,int y) {return SendMessagePoint(h,0x0084,IntPtr.Zero,(IntPtr)(unchecked((int)((uint)(ushort)x | ((uint)(ushort)y<<16))))).ToInt32();}
 
@@ -59,10 +66,19 @@ function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
 function Switch-Theme([int]$v){$b=Bounds $hwnd;Set-TestTheme $v;Start-Sleep -Milliseconds 2700;Assert-Bounds $b (Bounds $hwnd);if($app.MainWindowHandle -ne $hwnd){throw 'Theme change replaced native HWND'}}
 function Hit-Point([int]$hit){
  $r=New-Object 'CaptureFolio+R';[void][CaptureFolio]::VisibleFrame($hwnd,[ref]$r)
- for($x=$r.Rt-15;$x -ge $r.L+6;$x-=4){if([CaptureFolio]::Hit($hwnd,$x,$r.T+14) -eq $hit){return @($x,$r.T+14)}}
- throw "Native titlebar hit region missing: $hit"
+ $positions=@();$y=$r.T+14
+ for($x=$r.L+6;$x -lt $r.Rt-5;$x+=3){if([CaptureFolio]::Hit($hwnd,$x,$y) -eq $hit){$positions+=@($x)}}
+ if(!$positions.Count){throw "Native titlebar hit region missing: $hit"}
+ # Choose the center of the actual native hit region, not its edge.
+ $x=$positions[[math]::Floor($positions.Count/2)]
+ return @($x,$y)
 }
-function Click-Point($pt){[void][CaptureFolio]::SetCursorPos($pt[0],$pt[1]);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+function Click-Point($pt){
+ [void][CaptureFolio]::SetCursorPos($pt[0],$pt[1]);Start-Sleep -Milliseconds 130
+ [CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 70
+ [CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+}
+function Wait-State([scriptblock]$condition,[string]$reason){for($i=0;$i -lt 20;$i++){if(&$condition){return};Start-Sleep -Milliseconds 100};throw $reason}
 
 function Entries {if(!(Test-Path (Join-Path $dir events))){return @()};return @(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Changes } | ForEach-Object { $_.Data })}
 function Keys([string]$s,[int]$ms=250){$w.SendKeys($s);Start-Sleep -Milliseconds $ms}
@@ -122,25 +138,46 @@ try{
  Capture 'folio-windows-light-wide.png' 980 700 $false
  # Native non-client hit test paths: system menu, drag, minimize, maximize,
  # close remain system-owned, and actual max/restore works across theme changes.
- foreach($hit in @(2,3,8,9,20)){[void](Hit-Point $hit)}
+ # WS_CAPTION, WS_SYSMENU, WS_THICKFRAME, WS_MINIMIZEBOX, WS_MAXIMIZEBOX.
+ if(([CaptureFolio]::WindowStyle($hwnd,-16) -band 0x00cf0000) -ne 0x00cf0000){throw 'Native titlebar/resizable window style missing'}
+ foreach($hit in @(2,3,8,9,20)){ $p=Hit-Point $hit;Write-Output "Native hit $hit at $($p[0]),$($p[1])" }
  $normal=Bounds $hwnd
- Click-Point (Hit-Point 9);Start-Sleep -Milliseconds 500
- if(![CaptureFolio]::IsZoomed($hwnd)){throw 'Native maximize caption button failed'}
+ $cap=Hit-Point 2
+ [void][CaptureFolio]::SetCursorPos($cap[0],$cap[1]);Start-Sleep -Milliseconds 100
+ [CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 100
+ [void][CaptureFolio]::SetCursorPos($cap[0]+15,$cap[1]+15);Start-Sleep -Milliseconds 300
+ [CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 300
+ $moved=Bounds $hwnd
+ if($moved.L -eq $normal.L -and $moved.T -eq $normal.T){throw 'Native caption drag did not move window'}
+ [void][CaptureFolio]::SetWindowPos($hwnd,[IntPtr]::Zero,$normal.L,$normal.T,0,0,0x15);Start-Sleep -Milliseconds 200
+ Assert-Bounds $normal (Bounds $hwnd)
+ Click-Point (Hit-Point 9)
+ Wait-State {[CaptureFolio]::IsZoomed($hwnd)} 'Native maximize caption button failed'
  Switch-Theme 0
  Capture 'folio-windows-dark-maximized.png' 0 0 $true
  if(![CaptureFolio]::IsZoomed($hwnd)){throw 'Theme change lost maximized state'}
  Switch-Theme 1
  Capture 'folio-windows-light-maximized.png' 0 0 $false
- Click-Point (Hit-Point 9);Start-Sleep -Milliseconds 550
- if([CaptureFolio]::IsZoomed($hwnd)){throw 'Native restore caption button failed'}
+ Click-Point (Hit-Point 9)
+ Wait-State {!([CaptureFolio]::IsZoomed($hwnd))} 'Native restore caption button failed'
  Assert-Bounds $normal (Bounds $hwnd)
- Click-Point (Hit-Point 8);Start-Sleep -Milliseconds 500
- if(![CaptureFolio]::IsIconic($hwnd)){throw 'Native minimize caption button failed'}
- if(!$w.AppActivate($app.Id)){throw 'Cannot restore native app after minimize'}
- Start-Sleep -Milliseconds 500
- if([CaptureFolio]::IsIconic($hwnd)){throw 'Activate did not restore minimized window'}
- Keys '% ' 350;Keys '{ESC}' 250
- Write-Output 'PASS: real caption dark/light at fixed size and maximized; native titlebar hit regions and min/max/restore.'
+ Click-Point (Hit-Point 8)
+ Wait-State {[CaptureFolio]::IsIconic($hwnd)} 'Native minimize caption button failed'
+ [void][CaptureFolio]::ShowWindow($hwnd,9)
+ Wait-State {!([CaptureFolio]::IsIconic($hwnd))} 'Native restore after minimize failed'
+ if(!$w.AppActivate($app.Id)){throw 'Cannot reactivate native app'}
+ Start-Sleep -Milliseconds 350
+ Keys '% ' 350
+ Wait-State {[CaptureFolio]::HasSystemMenu($hwnd)} 'Alt+Space native system menu did not open'
+ Keys '{ESC}' 250
+ # Double click the normal titlebar (Win32 DefWindowProc handles this natively).
+ $cap=Hit-Point 2
+ [void][CaptureFolio]::SetCursorPos($cap[0],$cap[1]);Start-Sleep -Milliseconds 100
+ for($i=0;$i -lt 2;$i++){[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 80}
+ Wait-State {[CaptureFolio]::IsZoomed($hwnd)} 'Native caption double-click failed'
+ Click-Point (Hit-Point 9)
+ Wait-State {!([CaptureFolio]::IsZoomed($hwnd))} 'Native restore after double click failed'
+ Write-Output 'PASS: real caption dark/light at fixed size and maximized; native titlebar drag, buttons, double-click, and Alt+Space system menu.'
  if($Screenshot){Copy-Item 'folio-windows-dark-narrow.png' $Screenshot -Force}
  $app.Refresh()
  $moduleNames=@($app.Modules|ForEach-Object {$_.ModuleName})
