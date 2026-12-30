@@ -60,12 +60,12 @@ try{
  if($resp.code -ne 200){throw "OpenList fixture account creation error $($resp.message)"}
  Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
  function Start-TestApp([string]$Name){
-   $home=Join-Path $root $Name;New-Item -ItemType Directory -Path $home|Out-Null
+   $clientDir=Join-Path $root $Name;New-Item -ItemType Directory -Path $clientDir|Out-Null
    $remote=[ordered]@{Base="$endpoint/dav";User='folio_fixture';Password=$syncPass}
    $raw=[Text.Encoding]::UTF8.GetBytes(($remote|ConvertTo-Json -Compress))
    $encrypted=[System.Security.Cryptography.ProtectedData]::Protect($raw,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-   [IO.File]::WriteAllBytes((Join-Path $home 'sync.dpapi'),$encrypted)
-   $env:FOLIO_HOME=$home
+   [IO.File]::WriteAllBytes((Join-Path $clientDir 'sync.dpapi'),$encrypted)
+   $env:FOLIO_HOME=$clientDir
    $p=Start-Process -FilePath $Exe -PassThru
    $script:apps+=@($p)
    for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 150;$p.Refresh();if($p.HasExited){throw 'App exited during startup'};if($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -like '*Folio*'){return $p}}
