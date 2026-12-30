@@ -33,10 +33,16 @@ var muted = walk.RGB(80, 101, 94)
 var accent = walk.RGB(26, 117, 93)
 var ctx, cancel = context.WithCancel(context.Background())
 
-func notify(title, msg string) { walk.MsgBox(mainW, title, msg, walk.MsgBoxIconInformation) }
+func messageOwner() walk.Form {
+	if mainW == nil {
+		return nil
+	}
+	return mainW
+}
+func notify(title, msg string) { walk.MsgBox(messageOwner(), title, msg, walk.MsgBoxIconInformation) }
 func errBox(e error) {
 	if e != nil {
-		walk.MsgBox(mainW, "未完成", e.Error(), walk.MsgBoxIconError)
+		walk.MsgBox(messageOwner(), "未完成", e.Error(), walk.MsgBoxIconError)
 	}
 }
 func act(name string, fn func(), k walk.Key) Action {

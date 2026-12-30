@@ -43,6 +43,9 @@ func inherited(c *exec.Cmd, hs ...windows.Handle) error {
 func event() (windows.Handle, error) { return windows.CreateEvent(nil, 1, 0, nil) }
 func signalReady() {
 	if startedEvent != 0 {
+		if status != nil {
+			status.SetText("更新完成 · 当前版本 " + updater.Current)
+		}
 		windows.SetEvent(startedEvent)
 		windows.CloseHandle(startedEvent)
 		startedEvent = 0

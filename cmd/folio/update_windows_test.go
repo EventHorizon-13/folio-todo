@@ -60,3 +60,9 @@ func TestUpdateGuard(t *testing.T) {
 		t.Fatal("arbitrary install path allowed")
 	}
 }
+
+func TestPreWindowMessageOwner(t *testing.T) {
+	if messageOwner() != nil {
+		t.Fatal("pre-window message owner must be nil interface")
+	}
+}
