@@ -32,7 +32,7 @@ func Star(v Versioned) Change {
 }
 func DateKey(t time.Time) string { return t.Format("2006-01-02") }
 func MyDay(r Record, today string) bool {
-	return r.Day == today || (!r.Done && strings.HasPrefix(r.Due, today))
+	return r.Day == today || (r.DaySkip != today && !r.Done && strings.HasPrefix(r.Due, today))
 }
 func InView(r Record, view, today string, archived bool) bool {
 	if r.Kind != "task" || r.Archived != archived {
@@ -53,10 +53,12 @@ func InView(r Record, view, today string, archived bool) bool {
 }
 func SetMyDay(v Versioned, today string) Change {
 	c := Edit(v)
-	if v.Day == today {
+	if MyDay(v.Record, today) {
 		c.Data.Day = ""
+		c.Data.DaySkip = today
 	} else {
 		c.Data.Day = today
+		c.Data.DaySkip = ""
 	}
 	return c
 }

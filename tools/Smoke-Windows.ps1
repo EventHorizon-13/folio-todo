@@ -19,16 +19,17 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref P p);
  public static P FirstRowPoint(IntPtr main,bool star) {IntPtr found=IntPtr.Zero;EnumChildWindows(main,delegate(IntPtr h,IntPtr p){var s=new System.Text.StringBuilder(64);GetClassName(h,s,64);if(IsWindowVisible(h)&&s.ToString().Equals("ListBox",StringComparison.OrdinalIgnoreCase)){found=h;return false;}return true;},IntPtr.Zero);if(found==IntPtr.Zero)throw new Exception("No visible task listbox"); R r=new R();if(SendMessage(found,0x0198,IntPtr.Zero,ref r).ToInt64()<0)throw new Exception("No visible row");P point=new P();point.X=star?r.Rt-24:r.L+22;point.Y=(r.T+r.B)/2;if(!ClientToScreen(found,ref point))throw new Exception("Cannot locate row");return point;} }'
 function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
- [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,$width,$height,0x14)
+ [void][CaptureFolio]::SetWindowPos( $hwnd,[IntPtr]::Zero,20,20,$width,$height,0x14)
+ [void][CaptureFolio]::SetCursorPos(2,2)
  Start-Sleep -Milliseconds 550
- $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect($app.MainWindowHandle,[ref]$r)){throw 'Cannot measure test window'}
+ $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect( $hwnd,[ref]$r)){throw 'Cannot measure test window'}
  $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
- try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow($app.MainWindowHandle,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
+ try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow( $hwnd,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
   if($Path){$im.Save([IO.Path]::GetFullPath($Path),[System.Drawing.Imaging.ImageFormat]::Png)}
   # Sample the background of the bottom edge of the task viewport, away from text & frame.
-  $x=$im.Width-28;$y=$im.Height-75;$px=$im.GetPixel($x,$y)
+  $x=$im.Width-29;$y=100;$px=$im.GetPixel($x,$y)
   $lum=($px.R+$px.G+$px.B)/3
-  if(($expectedDark -and $lum -gt 112) -or (!$expectedDark -and $lum -lt 150)){throw "Live theme pixel check failed at $width x $height : $lum dark=$expectedDark"}
+  if(($expectedDark -and ($lum -gt 112 -or $lum -lt 10)) -or (!$expectedDark -and $lum -lt 150)){throw "Live theme pixel check failed at $width x $height : $lum dark=$expectedDark"}
   Write-Output ("Theme capture: {0}x{1}; sample={2}; dark={3}" -f $im.Width,$im.Height,$lum,$expectedDark)
  }finally{$g.Dispose();$im.Dispose()}
 }
@@ -39,7 +40,7 @@ try{
  $app=Start-Process -FilePath $Exe -PassThru
  $w=New-Object -ComObject WScript.Shell
  $alive=$false
- for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw "Application exited during startup: $($app.ExitCode)"};if($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -like '*Folio*'){$alive=$true;break}}
+ for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw "Application exited during startup: $($app.ExitCode)"};if($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -like '*Folio*'){$hwnd=$app.MainWindowHandle;$alive=$true;break}}
  if(!$alive){throw 'No Folio main window'}
  if(!($w.AppActivate($app.Id))){throw 'Session has no foreground desktop'}
  Start-Sleep -Milliseconds 350
@@ -61,13 +62,13 @@ try{
  if($todayEntries.Count -ne 1 -or $todayEntries[0].List -ne $ls[0].ID){throw 'My Day or salesperson destination not persisted'}
  # Star and round completion buttons are real clickable regions. At narrow layout
  # first task begins ~150px under window top. Search known title by selecting list row via click.
- [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,485,686,0x14)
+ [void][CaptureFolio]::SetWindowPos( $hwnd,[IntPtr]::Zero,20,20,485,686,0x14)
  Start-Sleep -Milliseconds 400
  Capture 'folio-windows-light-beforeclick.png' 485 686 $false
- $point=[CaptureFolio]::FirstRowPoint($app.MainWindowHandle,$true);Write-Output "Star hit at $($point.X),$($point.Y)"
+ $point=[CaptureFolio]::FirstRowPoint( $hwnd,$true);Write-Output "Star hit at $($point.X),$($point.Y)"
  [void][CaptureFolio]::SetCursorPos($point.X,$point.Y);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 450
  if(!(Entries|Where-Object {$_.Priority -eq 'high'})){throw 'Clicking star did not save importance'}
- $point=[CaptureFolio]::FirstRowPoint($app.MainWindowHandle,$false)
+ $point=[CaptureFolio]::FirstRowPoint( $hwnd,$false)
  [void][CaptureFolio]::SetCursorPos($point.X,$point.Y);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 450
  if(!(Entries|Where-Object {$_.Done -eq $true})){throw 'Clicking round control did not save completion'}
  Capture 'folio-windows-light-narrow.png' 485 686 $false

@@ -217,6 +217,7 @@ func refreshTasks() {
 	if sidebar != nil {
 		sidebar.Invalidate()
 	}
+	responsive()
 	preview()
 }
 
@@ -231,18 +232,8 @@ func selected() (engine.Versioned, bool) {
 	return rows[i], true
 }
 func preview() {
-	if items == nil || locked {
-		return
-	}
-	items.Invalidate()
-	if v, ok := selected(); ok {
-		msg := v.Title
-		if v.Notes != "" {
-			msg += "\n" + v.Notes
-		}
-		items.SetToolTipText(msg)
-	} else {
-		items.SetToolTipText("双击任务查看详情；左侧圆圈完成任务，右侧星标标记重要")
+	if items != nil && !locked {
+		items.Invalidate()
 	}
 }
 
@@ -259,7 +250,7 @@ func addTask() {
 	if s == "" {
 		return
 	}
-	e := store.Save(engine.Change{Data: engine.Record{ID: engine.ID(), Kind: "task", List: destination(), Title: s, Created: engine.Now(), Day: newTaskDay(), Priority: newTaskPriority()}})
+	e := store.Save(engine.Change{Data: engine.Record{ID: engine.ID(), Kind: "task", List: destination(), Title: s, Created: engine.Now(), Day: newTaskDay(), Priority: newTaskPriority(), Due: newTaskDue()}})
 	if e != nil {
 		errBox(e)
 		return

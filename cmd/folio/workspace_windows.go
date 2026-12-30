@@ -24,7 +24,7 @@ type colors struct{ surface, rail, card, hover, selected, text, secondary, blue,
 
 func rgb(v uint32) walk.Color { return walk.RGB(byte(v>>16), byte(v>>8), byte(v)) }
 
-var light = colors{rgb(0xF3F5F7), rgb(0xFDFDFE), rgb(0xFFFFFF), rgb(0xEAF0F8), rgb(0xE0EAF8), rgb(0x24272B), rgb(0x616B76), rgb(0x2866B2), rgb(0xD7DDE4)}
+var light = colors{rgb(0xF3F5F7), rgb(0xFDFDFE), rgb(0xFFFFFF), rgb(0xEAF0F8), rgb(0xE0EAF8), rgb(0x24272B), rgb(0x616B76), rgb(0x2866B2), rgb(0xE4E8ED)}
 var dark = colors{rgb(0x1D1D20), rgb(0x252529), rgb(0x2A2A2F), rgb(0x34343A), rgb(0x3A3C45), rgb(0xF3F3F5), rgb(0xADB6C1), rgb(0x9ABDE5), rgb(0x494A50)}
 var paintPalette colors
 var darkMode bool
@@ -76,6 +76,12 @@ func newTaskDay() string {
 func newTaskPriority() string {
 	if current == engine.ViewImportant {
 		return "high"
+	}
+	return ""
+}
+func newTaskDue() string {
+	if current == engine.ViewPlanned {
+		return engine.DateKey(time.Now())
 	}
 	return ""
 }
@@ -262,11 +268,10 @@ func icon(c *walk.Canvas, name string, x, y, size int, color walk.Color, filled 
 		l(5, 12, 12, 5)
 		l(5, 12, 12, 19)
 	case "more":
-		for _, a := range []int{6, 12, 18} {
-			b, _ := walk.NewSolidColorBrush(color)
-			c.FillEllipse(b, walk.Rectangle{x + (a-1)*size/24, y + 11*size/24, 3 * size / 24, 3 * size / 24})
-			b.Dispose()
+		for _, a := range []int{5, 12, 19} {
+			fill(c, color, walk.Rectangle{x + (a-1)*size/24, y + size/2 - 1, 3, 3}, 2)
 		}
+
 	case "plus":
 		l(12, 4, 12, 20)
 		l(4, 12, 20, 12)
@@ -709,28 +714,68 @@ func closeNarrowNav() {
 		responsive()
 	}
 }
+
+// The frame is anchored in 96-DPI logical units; native controls retain
+// IME, keyboard, scrolling and accessibility. Unlike a greedy VBox, the
+// list consumes exactly the remaining client space on every resize.
 func responsive() {
 	if mainW == nil || navPanel == nil || taskPanel == nil || responsiveBusy {
 		return
 	}
 	responsiveBusy = true
 	defer func() { responsiveBusy = false }()
-	wide := mainW.ClientBounds().Width >= 760
+	q := mainW.ClientBounds()
+	w, h := q.Width, q.Height
+	if w < 1 || h < 1 {
+		return
+	}
+	wide := w >= 760
 	if wide != lastWide {
 		narrowOpen = false
 		lastWide = wide
 	}
-	if wide {
-		navPanel.SetMinMaxSize(walk.Size{Width: 218}, walk.Size{Width: 238})
-		navPanel.SetVisible(!wideHidden)
-		taskPanel.SetVisible(true)
-	} else {
-		navPanel.SetMinMaxSize(walk.Size{}, walk.Size{})
-		navPanel.SetVisible(narrowOpen)
-		taskPanel.SetVisible(!narrowOpen)
+	nw := 0
+	if wide && !wideHidden {
+		nw = 234
 	}
-	navPanel.RequestLayout()
-	taskPanel.RequestLayout()
+	if !wide && narrowOpen {
+		nw = w
+	}
+	navPanel.SetVisible(nw > 0)
+	taskPanel.SetVisible(nw < w)
+	if nw > 0 {
+		navPanel.SetBounds(walk.Rectangle{0, 0, nw, h})
+		navHeader.SetBounds(walk.Rectangle{14, 12, nw - 28, 56})
+		searchPanel.SetBounds(walk.Rectangle{14, 75, nw - 28, 36})
+		find.SetBounds(walk.Rectangle{10, 7, nw - 48, 23})
+		sidebar.SetBounds(walk.Rectangle{10, 121, nw - 20, maxi(50, h-174)})
+		createListButton.SetBounds(walk.Rectangle{14, h - 47, nw - 28, 37})
+	}
+	if nw < w {
+		tw := w - nw
+		taskPanel.SetBounds(walk.Rectangle{nw, 0, tw, h})
+		m := 20
+		ww := maxi(80, tw-2*m)
+		header.SetBounds(walk.Rectangle{m, 10, ww, 106})
+		listH := maxi(40, h-116-73)
+		items.SetBounds(walk.Rectangle{m, 116, ww, listH})
+		emptyState.SetBounds(walk.Rectangle{m, 116, ww, listH})
+		addPanel.SetBounds(walk.Rectangle{m, h - 68, ww, 44})
+		plusButton.SetBounds(walk.Rectangle{4, 4, 35, 36})
+		destWidth := 0
+		if engine.IsSmart(current) {
+			destWidth = 112
+		}
+		input.SetBounds(walk.Rectangle{44, 10, maxi(20, ww-52-destWidth), 24})
+		targetButton.SetBounds(walk.Rectangle{ww - destWidth - 6, 4, destWidth, 36})
+		status.SetBounds(walk.Rectangle{m, h - 21, ww, 17})
+	}
+}
+func maxi(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 func chooseNav(i int) {
 	if i < 0 || i >= len(navRows) {
@@ -776,13 +821,13 @@ func createWorkspace() error {
 	}
 	fixed := func(h int) Size { return Size{Height: h} }
 	e := (MainWindow{AssignTo: &mainW, Title: "拾页待办 · Folio", Visible: false, MinSize: Size{Width: 400, Height: 485}, Size: Size{Width: 500, Height: 700}, Font: Font{Family: "Microsoft YaHei UI", PointSize: 10}, Background: SolidColorBrush{Color: bg}, Layout: HBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
-		Composite{AssignTo: &navPanel, StretchFactor: 1, MinSize: Size{Width: 218}, MaxSize: Size{Width: 238}, Background: SolidColorBrush{Color: paintPalette.rail}, Layout: VBox{Margins: Margins{12, 18, 12, 12}, Spacing: 10}, Children: []Widget{
+		Composite{AssignTo: &navPanel, StretchFactor: 1, MinSize: Size{Width: 218}, MaxSize: Size{Width: 238}, Background: SolidColorBrush{Color: paintPalette.rail}, Children: []Widget{
 			CustomWidget{AssignTo: &navHeader, MinSize: fixed(56), MaxSize: fixed(56), PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: sidebarHeader, ToolTipText: "返回任务", OnMouseUp: func(x, y int, b walk.MouseButton) {
 				if b == walk.LeftButton {
 					toggleNav()
 				}
 			}},
-			Composite{AssignTo: &searchPanel, MinSize: fixed(36), MaxSize: fixed(36), Layout: HBox{Margins: Margins{10, 6, 8, 6}}, Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{LineEdit{AssignTo: &find, CueBanner: "搜索销售或列表", StretchFactor: 1, OnTextChanged: func() {
+			Composite{AssignTo: &searchPanel, MinSize: fixed(36), MaxSize: fixed(36), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{LineEdit{AssignTo: &find, CueBanner: "搜索销售或列表", StretchFactor: 1, OnTextChanged: func() {
 				if !locked {
 					refreshLists(false)
 				}
@@ -803,11 +848,11 @@ func createWorkspace() error {
 				}
 			}, ToolTipText: "新建列表 · Ctrl+L"},
 		}},
-		Composite{AssignTo: &taskPanel, StretchFactor: 4, Layout: VBox{Margins: Margins{18, 11, 18, 10}, Spacing: 7}, Background: SolidColorBrush{Color: bg}, Children: []Widget{
+		Composite{AssignTo: &taskPanel, StretchFactor: 4, Background: SolidColorBrush{Color: bg}, Children: []Widget{
 			CustomWidget{AssignTo: &header, MinSize: fixed(106), MaxSize: fixed(106), PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: workspaceHeader, OnMouseUp: headerClick, ToolTipText: "左侧栏 · 手动同步 · 更多"},
 			ListBox{AssignTo: &items, Model: []string{}, ItemStyler: &taskPainter{}, StretchFactor: 1, OnCurrentIndexChanged: preview, OnItemActivated: editTask, OnMouseUp: taskClick},
 			CustomWidget{AssignTo: &emptyState, StretchFactor: 1, PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: drawEmpty, Visible: false},
-			Composite{AssignTo: &addPanel, MinSize: fixed(48), MaxSize: fixed(48), Layout: HBox{Margins: Margins{4, 7, 8, 7}, Spacing: 4}, Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{
+			Composite{AssignTo: &addPanel, MinSize: fixed(48), MaxSize: fixed(48), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{
 				CustomWidget{AssignTo: &plusButton, MinSize: Size{Width: 36}, MaxSize: Size{Width: 36}, PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: drawPlus, OnMouseUp: func(x, y int, b walk.MouseButton) {
 					if b == walk.LeftButton {
 						if strings.TrimSpace(input.Text()) == "" {
@@ -839,6 +884,7 @@ func createWorkspace() error {
 	}
 	applyWorkspaceTheme(darkMode)
 	mainW.SizeChanged().Attach(responsive)
+	responsive()
 	for _, x := range []struct {
 		k walk.Key
 		f func()

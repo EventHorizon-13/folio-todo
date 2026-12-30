@@ -42,6 +42,7 @@ type Record struct {
 	Created   string          `json:",omitempty"`
 	Priority  string          `json:",omitempty"`
 	Day       string          `json:",omitempty"`
+	DaySkip   string          `json:",omitempty"`
 	Done      bool            `json:",omitempty"`
 	Archived  bool            `json:",omitempty"`
 	Tags      []string        `json:",omitempty"`

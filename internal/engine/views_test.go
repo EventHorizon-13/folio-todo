@@ -31,6 +31,10 @@ func TestSmartViewsAndMetadata(t *testing.T) {
 	if !InView(v.Record, ViewToday, day, false) || !InView(v.Record, ViewPlanned, day, false) {
 		t.Fatal("due")
 	}
+	skip := SetMyDay(v, day)
+	if InView(skip.Data, ViewToday, day, false) {
+		t.Fatal("explicit remove from due today")
+	}
 	v.Record.Archived = true
 	if InView(v.Record, ViewAll, day, false) {
 		t.Fatal("archive")
