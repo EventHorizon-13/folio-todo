@@ -45,6 +45,8 @@ var lastWide bool
 var daySeen string
 var dwm = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 var dwmFlush = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmFlush")
+var dwmGet = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
+var legacyFrameBusy, legacyFramePending bool
 
 func displayTitle(id string) string {
 	for _, r := range smartRows {
@@ -173,6 +175,56 @@ func styleNative(w walk.Window, flat bool) {
 	win.SetWindowTheme(w.Handle(), windows.StringToUTF16Ptr(theme), nil)
 }
 
+// An old maximized DWM frame does not resize when SetWindowPos is requested.
+// Refresh the cached frame with a no-animation, no-paint restore/re-maximize.
+// Retain the exact original WINDOWPLACEMENT (including its normal restore
+// bounds), and use a temporary near-fullscreen rect to avoid a visible jump.
+// Never activate an unrelated foreground window; an inactive maximized app
+// will complete its pending frame refresh on next activation.
+func refreshLegacyMaximized(h win.HWND, rc win.RECT) {
+	if legacyFrameBusy || win.GetForegroundWindow() != h {
+		legacyFramePending = true
+		return
+	}
+	old := win.WINDOWPLACEMENT{Length: uint32(unsafe.Sizeof(win.WINDOWPLACEMENT{}))}
+	if !win.GetWindowPlacement(h, &old) {
+		return
+	}
+	legacyFrameBusy, legacyFramePending = true, false
+	defer func() { legacyFrameBusy = false }()
+	tmp := old
+	tmp.RcNormalPosition = rc
+	mi := win.MONITORINFO{CbSize: uint32(unsafe.Sizeof(win.MONITORINFO{}))}
+	if m := win.MonitorFromWindow(h, win.MONITOR_DEFAULTTONEAREST); m != 0 && win.GetMonitorInfo(m, &mi) {
+		dx, dy := mi.RcWork.Left-mi.RcMonitor.Left, mi.RcWork.Top-mi.RcMonitor.Top
+		tmp.RcNormalPosition.Left -= dx
+		tmp.RcNormalPosition.Right -= dx
+		tmp.RcNormalPosition.Top -= dy
+		tmp.RcNormalPosition.Bottom -= dy
+	}
+	tmp.RcNormalPosition.Right--
+	// Suppress DWM's maximize/restore animation while recalculating the
+	// non-client frame; restore exactly the prior per-window setting afterward.
+	var prior, disable uint32
+	disable = 1
+	if dwm.Find() == nil {
+		if dwmGet.Find() == nil {
+			dwmGet.Call(uintptr(h), 3, uintptr(unsafe.Pointer(&prior)), 4)
+		}
+		if set, _, _ := dwm.Call(uintptr(h), 3, uintptr(unsafe.Pointer(&disable)), 4); set == 0 {
+			defer func() { dwm.Call(uintptr(h), 3, uintptr(unsafe.Pointer(&prior)), 4) }()
+		}
+	}
+	win.SendMessage(h, win.WM_SETREDRAW, 0, 0)
+	if win.SetWindowPlacement(h, &tmp) {
+		win.ShowWindow(h, win.SW_RESTORE)
+		win.ShowWindow(h, win.SW_MAXIMIZE)
+		win.SetWindowPlacement(h, &old)
+	}
+	win.SendMessage(h, win.WM_SETREDRAW, 1, 0)
+	legacyFramePending = false
+}
+
 // The native Win32 non-client area owns titlebar buttons, system menu, move,
 // resize and Snap. Windows 11 supports explicit caption colors. On older DWM
 // builds the immersive-color flag changes the attributes but can leave the old
@@ -180,6 +232,9 @@ func styleNative(w walk.Window, flat bool) {
 // frame with two no-paint SetWindowPos calls and restore the exact outer bounds;
 // no style bits, control identities, activation or layout change for the user.
 func styleTitle(w walk.Window) {
+	if legacyFrameBusy {
+		return
+	}
 	h := w.Handle()
 	v := uint32(0)
 	if darkMode {
@@ -203,15 +258,20 @@ func styleTitle(w walk.Window) {
 			width, height := rc.Right-rc.Left, rc.Bottom-rc.Top
 			wasBusy := responsiveBusy
 			responsiveBusy = true
-			flags := uint32(win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER | win.SWP_NOACTIVATE | win.SWP_NOREDRAW | win.SWP_NOSENDCHANGING)
-			// Shrinking first avoids spilling an edge onto an adjacent monitor.
-			win.SetWindowPos(h, 0, 0, 0, width-1, height, flags)
-			win.SetWindowPos(h, 0, 0, 0, width, height, flags|win.SWP_FRAMECHANGED)
+			if win.IsZoomed(h) {
+				refreshLegacyMaximized(h, rc)
+			} else {
+				flags := uint32(win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOOWNERZORDER | win.SWP_NOACTIVATE | win.SWP_NOREDRAW | win.SWP_NOSENDCHANGING)
+				// Shrinking first avoids spilling an edge onto an adjacent monitor.
+				win.SetWindowPos(h, 0, 0, 0, width-1, height, flags)
+				win.SetWindowPos(h, 0, 0, 0, width, height, flags|win.SWP_FRAMECHANGED)
+				legacyFramePending = false
+			}
 			responsiveBusy = wasBusy
 		}
 	}
 	win.SetWindowPos(h, 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
-	win.RedrawWindow(h, nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
+	win.RedrawWindow(h, nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_ALLCHILDREN|win.RDW_UPDATENOW)
 	if dwmFlush.Find() == nil {
 		dwmFlush.Call()
 	}
@@ -1063,6 +1123,9 @@ func startWorkspaceWatch() {
 				last = t
 				mainW.Synchronize(func() {
 					checkSystemTheme()
+					if legacyFramePending && mainW != nil && win.GetForegroundWindow() == mainW.Handle() {
+						styleTitle(mainW)
+					}
 					if date := engine.DateKey(time.Now()); date != daySeen {
 						daySeen = date
 						refreshTasks()
