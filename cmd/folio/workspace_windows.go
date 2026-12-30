@@ -188,6 +188,11 @@ func styleTitle(w walk.Window) {
 	}
 	win.SetWindowPos(w.Handle(), 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
 	win.RedrawWindow(w.Handle(), nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
+	// Older DWM versions repaint the caption on non-client activation. Refresh it
+	// without stealing focus or moving/resizing the app.
+	if win.GetForegroundWindow() == w.Handle() {
+		win.SendMessage(w.Handle(), win.WM_NCACTIVATE, 1, 0)
+	}
 }
 
 func applyWorkspaceTheme(d bool) {
@@ -568,7 +573,7 @@ func (*navigationPainter) StyleItem(s *walk.ListItemStyle) {
 
 type taskPainter struct{}
 
-func (*taskPainter) ItemHeightDependsOnWidth() bool { return true }
+func (*taskPainter) ItemHeightDependsOnWidth() bool { return false }
 func (*taskPainter) DefaultItemHeight() int {
 	d := 96
 	if items != nil {
@@ -601,12 +606,7 @@ func taskLines(v engine.Versioned, width int) int {
 	}
 	return n
 }
-func (p *taskPainter) ItemHeight(i, w int) int {
-	if items == nil || i < 0 || i >= len(rows) {
-		return p.DefaultItemHeight()
-	}
-	return walk.IntFrom96DPI(57+(taskLines(rows[i], walk.IntTo96DPI(w, items.DPI()))-1)*18, items.DPI())
-}
+func (p *taskPainter) ItemHeight(i, w int) int { return p.DefaultItemHeight() }
 func (*taskPainter) StyleItem(s *walk.ListItemStyle) {
 	i := s.Index()
 	if i < 0 || i >= len(rows) {
@@ -645,8 +645,8 @@ func (*taskPainter) StyleItem(s *walk.ListItemStyle) {
 		f = fontDone
 		tc = muted
 	}
-	titleH := 18 * taskLines(v, b.Width)
-	txt(c, v.Title, f, tc, walk.Rectangle{b.X + 43, b.Y + 9, b.Width - 88, titleH}, walk.TextWordbreak|walk.TextEndEllipsis)
+	titleH := 18
+	txt(c, v.Title, f, tc, walk.Rectangle{b.X + 43, b.Y + 9, b.Width - 88, titleH}, one)
 	meta := displayTitle(v.List)
 	if v.Conflict {
 		meta += " · 冲突副本"
@@ -669,6 +669,31 @@ func (*taskPainter) StyleItem(s *walk.ListItemStyle) {
 	}
 	txt(c, meta, fontSmall, muted, walk.Rectangle{b.X + 43, b.Y + 10 + titleH, b.Width - 88, 21}, one)
 	icon(c, "star", b.X+b.Width-36, b.Y+12, 20, accent, engine.Important(v.Record))
+}
+
+var rowTip string
+
+func taskHover(x, y int, _ walk.MouseButton) {
+	if items == nil {
+		return
+	}
+	n := uint32(win.SendMessage(items.Handle(), win.LB_ITEMFROMPOINT, 0, uintptr(uint32(uint16(x))|uint32(uint16(y))<<16)))
+	i := int(win.LOWORD(n))
+	tip := ""
+	if win.HIWORD(n) == 0 && i >= 0 && i < len(rows) {
+		v := rows[i]
+		if taskLines(v, items.ClientBounds().Width) > 1 {
+			r := []rune(v.Title)
+			if len(r) > 400 {
+				r = r[:400]
+			}
+			tip = string(r)
+		}
+	}
+	if tip != rowTip {
+		rowTip = tip
+		items.SetToolTipText(tip)
+	}
 }
 func taskClick(x, y int, b walk.MouseButton) {
 	if items == nil || b != walk.LeftButton {
@@ -922,7 +947,7 @@ func createWorkspace() error {
 		}},
 		Composite{AssignTo: &taskPanel, StretchFactor: 4, Background: SolidColorBrush{Color: bg}, Children: []Widget{
 			CustomWidget{AssignTo: &header, MinSize: fixed(106), MaxSize: fixed(106), PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: workspaceHeader, OnMouseUp: headerClick, ToolTipText: "左侧栏 · 手动同步 · 更多"},
-			ListBox{AssignTo: &items, Model: []string{}, ItemStyler: &taskPainter{}, StretchFactor: 1, OnCurrentIndexChanged: preview, OnItemActivated: editTask, OnMouseUp: taskClick},
+			ListBox{AssignTo: &items, Model: []string{}, ItemStyler: &taskPainter{}, StretchFactor: 1, OnCurrentIndexChanged: preview, OnItemActivated: editTask, OnMouseUp: taskClick, OnMouseMove: taskHover},
 			CustomWidget{AssignTo: &emptyState, StretchFactor: 1, PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: drawEmpty, Visible: false},
 			Composite{AssignTo: &addPanel, MinSize: fixed(48), MaxSize: fixed(48), Background: SolidColorBrush{Color: paintPalette.card}, Children: []Widget{
 				CustomWidget{AssignTo: &plusButton, MinSize: Size{Width: 36}, MaxSize: Size{Width: 36}, PaintMode: PaintNoErase, InvalidatesOnResize: true, Paint: drawPlus, OnMouseUp: func(x, y int, b walk.MouseButton) {

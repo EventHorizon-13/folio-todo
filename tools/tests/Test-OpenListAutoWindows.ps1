@@ -18,17 +18,14 @@ try{
  $storage=Join-Path $root 'storage'
  New-Item -ItemType Directory -Path $data,$storage|Out-Null
  $pw='Folio-CI-'+[guid]::NewGuid().ToString('N')
- # The admin utility initializes the new database and configuration under our isolated directory.
+ # The legacy CLI creates the isolated config/database. OpenList 4.2.10 then requires explicit public setup for a fresh instance.
  & $bin --data $data admin set $pw *> (Join-Path $root 'init.log')
  if($LASTEXITCODE){throw 'OpenList initialization failed'}
  $cfgPath=Join-Path $data 'config.json';$cfg=Get-Content $cfgPath -Raw|ConvertFrom-Json
  $cfg.scheme.address='127.0.0.1';$cfg.scheme.http_port=52843;$cfg.scheme.https_port=-1;$cfg.site_url="http://127.0.0.1:52843"
  $cfg|ConvertTo-Json -Depth 50|Set-Content $cfgPath -Encoding utf8NoBOM
  $endpoint='http://127.0.0.1:52843'
- # Use the official CLI's generated admin token for isolated setup instead of retries on login.
- $tokenLog=(& $bin --data $data admin token 2>&1 | Out-String)
- if($tokenLog -notmatch '(?m)^Admin token:[ \t]*([^\s]+)'){throw 'OpenList admin utility did not produce token'}
- $token=$Matches[1]
+ $script:token=$null
  function Start-TestServer{
   $script:server=Start-Process $bin -ArgumentList @('--data',('"' + $data + '"'),'server','--log-std') -WorkingDirectory $root -RedirectStandardOutput (Join-Path $root 'server-out.log') -RedirectStandardError (Join-Path $root 'server-err.log') -PassThru
   $ready=$false;$diagnostic='no response'
@@ -36,7 +33,18 @@ try{
      $ping=Invoke-RestMethod -NoProxy -Uri "$endpoint/ping" -TimeoutSec 2
      if($ping -eq 'pong'){$ready=$true;break}else{$diagnostic='unexpected ping'}
    }catch{$diagnostic=$_.Exception.Message}}
-  if(!$ready){$log=(Get-Content (Join-Path $root 'server-out.log') -Tail 12 -ErrorAction SilentlyContinue|Out-String);$log=$log.Replace($pw,'<redacted>').Replace($token,'<redacted>');Write-Output ($log -replace '(?i)(password(?: is)?:)\s*\S+','$1 <redacted>');throw "OpenList loopback not ready: $diagnostic"}
+  if(!$ready){$log=(Get-Content (Join-Path $root 'server-out.log') -Tail 12 -ErrorAction SilentlyContinue|Out-String);$log=$log.Replace($pw,'<redacted>');if($token){$log=$log.Replace($token,'<redacted>')};Write-Output ($log -replace '(?i)(password(?: is)?:)\s*\S+','$1 <redacted>');throw "OpenList loopback not ready: $diagnostic"}
+  # Since 4.2.10 the CLI admin utility does not create the first administrator.
+  # Use the documented one-time initialization then authenticate through the normal API.
+  $state=Invoke-RestMethod -NoProxy -Uri "$endpoint/api/public/init_status" -TimeoutSec 4
+  if($state.code -ne 200){throw "OpenList initialization status failed: $($state.code)"}
+  if(!$state.data.initialized){
+   $init=Invoke-RestMethod -NoProxy -Method Post -Uri "$endpoint/api/public/init/setup" -ContentType 'application/json' -Body (@{username='admin';password=$pw;site_title='Folio test fixture'}|ConvertTo-Json -Compress) -TimeoutSec 10
+   if($init.code -ne 200){throw "OpenList one-time setup failed: $($init.code)"}
+  }
+  $login=Invoke-RestMethod -NoProxy -Method Post -Uri "$endpoint/api/auth/login" -ContentType 'application/json' -Body (@{username='admin';password=$pw}|ConvertTo-Json -Compress) -TimeoutSec 10
+  if($login.code -ne 200 -or !$login.data.token){throw "OpenList isolated admin login failed: $($login.code)"}
+  $script:token=$login.data.token
   $test=Invoke-RestMethod -NoProxy -Uri "$endpoint/api/admin/storage/list" -Headers @{Authorization=$token} -TimeoutSec 3
   if($test.code -ne 200){throw "OpenList isolated admin token error: $($test.code)"}
  }

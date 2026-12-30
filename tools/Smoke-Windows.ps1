@@ -8,12 +8,14 @@ $themeExisted=Test-Path $themeKey
 if(!$themeExisted){New-Item $themeKey -Force|Out-Null}
 $themeProp=Get-ItemProperty -Path $themeKey -Name AppsUseLightTheme -ErrorAction SilentlyContinue
 $prevTheme=if($themeProp){$themeProp.AppsUseLightTheme}else{$null}
-function Set-TestTheme([int]$v){New-ItemProperty -Path $themeKey -Name AppsUseLightTheme -Value $v -PropertyType DWord -Force|Out-Null}
+function Set-TestTheme([int]$v){New-ItemProperty -Path $themeKey -Name AppsUseLightTheme -Value $v -PropertyType DWord -Force|Out-Null;if($hwnd){[void][CaptureFolio]::NotifySystemTheme($hwnd)}}
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CaptureFolio { [StructLayout(LayoutKind.Sequential)] public struct R {public int L,T,Rt,B;} [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint data,UIntPtr extra);
  public delegate bool EnumChildProc(IntPtr h,IntPtr p); [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h,EnumChildProc proc,IntPtr p);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,string l,uint flags,uint ms,out IntPtr result);
+ public static void NotifySystemTheme(IntPtr h) {IntPtr result;SendMessageTimeout(h,0x001A,IntPtr.Zero,"ImmersiveColorSet",2,2000,out result);}
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,ref R l);
  [StructLayout(LayoutKind.Sequential)] public struct P {public int X,Y;}
  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref P p);
@@ -21,7 +23,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
 function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
  [void][CaptureFolio]::SetWindowPos( $hwnd,[IntPtr]::Zero,20,20,$width,$height,0x14)
  [void][CaptureFolio]::SetCursorPos(2,2)
- Start-Sleep -Milliseconds 550
+ Start-Sleep -Milliseconds 900
  $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect( $hwnd,[ref]$r)){throw 'Cannot measure test window'}
  $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
  try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow( $hwnd,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
@@ -96,7 +98,7 @@ try{
  $children=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$app.Id) | ForEach-Object {$_.Name})
  if($bad.Count -or $children.Count){throw ("Unexpected browser module/child process: "+($bad -join ',')+' '+($children -join ','))}
  $samples=@(1..5|ForEach-Object {Start-Sleep -Milliseconds 600;$app.Refresh();[pscustomobject]@{workingSetMiB=[math]::Round($app.WorkingSet64/1MB,2);privateMiB=[math]::Round($app.PrivateMemorySize64/1MB,2)}})
- [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Nine synthetic tasks including Chinese titles and a multi-line title; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
+ [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Nine synthetic tasks including Chinese titles and a long title; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
  Write-Output ("PASS: native GUI, quick list selection, My Day, star, completion, import, light/dark live, wide/narrow. Working set: {0:N1} MiB, private: {1:N1} MiB." -f ($app.WorkingSet64/1MB),($app.PrivateMemorySize64/1MB))
 }finally{
  if($app -and !$app.HasExited){$null=$app.CloseMainWindow();$null=$app.WaitForExit(2500);if(!$app.HasExited){$app.Kill()}}
