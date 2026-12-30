@@ -265,7 +265,9 @@ func styleTitle(w walk.Window) {
 				// Shrinking first avoids spilling an edge onto an adjacent monitor.
 				win.SetWindowPos(h, 0, 0, 0, width-1, height, flags)
 				win.SetWindowPos(h, 0, 0, 0, width, height, flags|win.SWP_FRAMECHANGED)
-				legacyFramePending = false
+				if mainW != nil && h == mainW.Handle() {
+					legacyFramePending = false
+				}
 			}
 			responsiveBusy = wasBusy
 		}

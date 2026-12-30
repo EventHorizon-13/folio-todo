@@ -17,6 +17,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h,int attr,out R r,int n);
  public static bool VisibleFrame(IntPtr h,out R r) {return DwmGetWindowAttribute(h,9,out r,Marshal.SizeOf(typeof(R)))==0;}
+ public static bool CaptionButtons(IntPtr h,out R r) {return DwmGetWindowAttribute(h,5,out r,Marshal.SizeOf(typeof(R)))==0;}
  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
@@ -71,6 +72,21 @@ function Hit-Point([int]$hit){
  if(!$positions.Count){throw "Native titlebar hit region missing: $hit"}
  # Choose the center of the actual native hit region, not its edge.
  $x=$positions[[math]::Floor($positions.Count/2)]
+ return @($x,$y)
+}
+function Caption-ButtonPoint([int]$n){
+ # DWM's caption buttons use compositor bounds that can be wider than
+ # DefWindowProc's WM_NCHITTEST regions on Windows Server / classic themes.
+ # Use the actual visual button group for real mouse clicks, not the old
+ # narrower hit-test cell. Indices 0/1/2 are minimize/maximize/close.
+ $b=New-Object 'CaptureFolio+R'
+ if(![CaptureFolio]::CaptionButtons($hwnd,[ref]$b)){throw 'DWM caption button bounds unavailable'}
+ $outer=Bounds $hwnd
+ $visible=New-Object 'CaptureFolio+R';[void][CaptureFolio]::VisibleFrame($hwnd,[ref]$visible)
+ $x=[int]($outer.L+$b.L+($b.Rt-$b.L)*($n+0.5)/3)
+ $y=[int]($outer.T+($b.T+$b.B)/2)
+ if($x -lt $visible.L -or $x -ge $visible.Rt -or $y -lt $visible.T -or $y -ge $visible.B){throw "DWM caption button bounds outside app: $x,$y"}
+ Write-Host "DWM caption button $n at $x,$y"
  return @($x,$y)
 }
 function Click-Point($pt){
@@ -151,17 +167,18 @@ try{
  if($moved.L -eq $normal.L -and $moved.T -eq $normal.T){throw 'Native caption drag did not move window'}
  [void][CaptureFolio]::SetWindowPos($hwnd,[IntPtr]::Zero,$normal.L,$normal.T,0,0,0x15);Start-Sleep -Milliseconds 200
  Assert-Bounds $normal (Bounds $hwnd)
- Click-Point (Hit-Point 9)
+ Click-Point (Caption-ButtonPoint 1)
  Wait-State {[CaptureFolio]::IsZoomed($hwnd)} 'Native maximize caption button failed'
  Switch-Theme 0
  Capture 'folio-windows-dark-maximized.png' 0 0 $true
  if(![CaptureFolio]::IsZoomed($hwnd)){throw 'Theme change lost maximized state'}
  Switch-Theme 1
  Capture 'folio-windows-light-maximized.png' 0 0 $false
- Click-Point (Hit-Point 9)
+ Click-Point (Caption-ButtonPoint 1)
  Wait-State {!([CaptureFolio]::IsZoomed($hwnd))} 'Native restore caption button failed'
+ Start-Sleep -Milliseconds 650
  Assert-Bounds $normal (Bounds $hwnd)
- Click-Point (Hit-Point 8)
+ Click-Point (Caption-ButtonPoint 0)
  Wait-State {[CaptureFolio]::IsIconic($hwnd)} 'Native minimize caption button failed'
  [void][CaptureFolio]::ShowWindow($hwnd,9)
  Wait-State {!([CaptureFolio]::IsIconic($hwnd))} 'Native restore after minimize failed'
@@ -175,8 +192,9 @@ try{
  [void][CaptureFolio]::SetCursorPos($cap[0],$cap[1]);Start-Sleep -Milliseconds 100
  for($i=0;$i -lt 2;$i++){[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 80}
  Wait-State {[CaptureFolio]::IsZoomed($hwnd)} 'Native caption double-click failed'
- Click-Point (Hit-Point 9)
+ Click-Point (Caption-ButtonPoint 1)
  Wait-State {!([CaptureFolio]::IsZoomed($hwnd))} 'Native restore after double click failed'
+ Start-Sleep -Milliseconds 650
  Write-Output 'PASS: real caption dark/light at fixed size and maximized; native titlebar drag, buttons, double-click, and Alt+Space system menu.'
  if($Screenshot){Copy-Item 'folio-windows-dark-narrow.png' $Screenshot -Force}
  $app.Refresh()
@@ -187,6 +205,26 @@ try{
  $samples=@(1..5|ForEach-Object {Start-Sleep -Milliseconds 600;$app.Refresh();[pscustomobject]@{workingSetMiB=[math]::Round($app.WorkingSet64/1MB,2);privateMiB=[math]::Round($app.PrivateMemorySize64/1MB,2)}})
  [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Nine synthetic tasks including Chinese titles and a long title; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
  Write-Output ("PASS: native GUI, quick list selection, My Day, star, completion, import, light/dark live, wide/narrow. Working set: {0:N1} MiB, private: {1:N1} MiB." -f ($app.WorkingSet64/1MB),($app.PrivateMemorySize64/1MB))
+
+ # Click the real DWM close button, then relaunch using the same isolated local
+ # data with explicit dark/light preferences opposite to the system setting.
+ Click-Point (Caption-ButtonPoint 2)
+ if(!$app.WaitForExit(3500)){throw 'Native close caption button failed'}
+ $hwnd=[IntPtr]::Zero
+ foreach($entry in @(@('dark',1,$true),@('light',0,$false))){
+  $mode=$entry[0];Set-TestTheme ([int]$entry[1])
+  [IO.File]::WriteAllText((Join-Path $dir 'appearance.json'),('{"Theme":"'+$mode+'"}'))
+  $app=Start-Process -FilePath $Exe -PassThru
+  for($i=0;$i -lt 80;$i++){Start-Sleep -Milliseconds 125;$app.Refresh();if($app.HasExited){throw 'App exited on explicit-theme launch'};if($app.MainWindowHandle -ne 0){$hwnd=$app.MainWindowHandle;break}}
+  if($hwnd -eq [IntPtr]::Zero -or !$w.AppActivate($app.Id)){throw 'Explicit-theme app did not activate'}
+  Start-Sleep -Milliseconds 400
+  Capture ("folio-windows-explicit-"+$mode+".png") 485 686 ([bool]$entry[2])
+  if(!(Entries|Where-Object {$_.Title -eq '核对演示图纸尺寸'})){throw 'Relaunch did not preserve work data'}
+  Click-Point (Caption-ButtonPoint 2)
+  if(!$app.WaitForExit(3500)){throw 'Close after explicit theme test failed'}
+  $hwnd=[IntPtr]::Zero
+ }
+ Write-Output 'PASS: persisted explicit dark and light override opposite Windows theme; raw DWM caption correct; native close/relaunch preserved tasks.'
 }finally{
  if($app -and !$app.HasExited){$null=$app.CloseMainWindow();$null=$app.WaitForExit(2500);if(!$app.HasExited){$app.Kill()}}
  if($null -ne $prevTheme){Set-TestTheme $prevTheme}else{Remove-ItemProperty -Path $themeKey -Name AppsUseLightTheme -ErrorAction SilentlyContinue}
