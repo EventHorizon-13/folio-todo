@@ -44,6 +44,7 @@ var narrowOpen, wideHidden, responsiveBusy bool
 var lastWide bool
 var daySeen string
 var dwm = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
+var dwmFlush = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmFlush")
 
 func displayTitle(id string) string {
 	for _, r := range smartRows {
@@ -188,10 +189,10 @@ func styleTitle(w walk.Window) {
 	}
 	win.SetWindowPos(w.Handle(), 0, 0, 0, 0, 0, win.SWP_NOSIZE|win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE|win.SWP_FRAMECHANGED)
 	win.RedrawWindow(w.Handle(), nil, 0, win.RDW_INVALIDATE|win.RDW_FRAME|win.RDW_UPDATENOW)
-	// Older DWM versions repaint the caption on non-client activation. Refresh it
-	// without stealing focus or moving/resizing the app.
-	if win.GetForegroundWindow() == w.Handle() {
-		win.SendMessage(w.Handle(), win.WM_NCACTIVATE, 1, 0)
+	// Wait for the compositor to accept the native attribute update. Do not
+	// simulate activation, repaint the non-client controls, or resize the frame.
+	if dwmFlush.Find() == nil {
+		dwmFlush.Call()
 	}
 }
 

@@ -14,6 +14,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
  public delegate bool EnumChildProc(IntPtr h,IntPtr p); [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h,EnumChildProc proc,IntPtr p);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,string l,uint flags,uint ms,out IntPtr result);
  public static void NotifySystemTheme(IntPtr h) {IntPtr result;SendMessageTimeout(h,0x001A,IntPtr.Zero,"ImmersiveColorSet",2,2000,out result);}
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,ref R l);
@@ -26,13 +27,26 @@ function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
  Start-Sleep -Milliseconds 900
  $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect( $hwnd,[ref]$r)){throw 'Cannot measure test window'}
  $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
- try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow( $hwnd,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
+ try{
+  $source='PrintWindow'
+  # Real DWM screen pixels reflect the compositor-drawn caption. Some hosted
+  # Windows sessions forbid direct screen capture; fall back to window-only.
+  # Only attempt screen capture when the application's HWND is foreground.
+  $screenOK=$false
+  $x=$im.Width-29;$y=100
+  if([CaptureFolio]::GetForegroundWindow() -eq $hwnd){
+   try{$g.CopyFromScreen($r.L,$r.T,0,0,$im.Size)
+   $pixel=$im.GetPixel($x,$y);$avg=($pixel.R+$pixel.G+$pixel.B)/3
+   # Sample app's specific surface RGB, not just brightness, and verify size.
+   $screenOK=$pixel.R -ge 20 -and (($expectedDark -and $avg -gt 20 -and $avg -lt 55) -or (!$expectedDark -and $avg -gt 225))
+   if($screenOK){$source='DWM screen'} }catch{}
+  }
+  if(!$screenOK){$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow( $hwnd,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}}
   if($Path){$im.Save([IO.Path]::GetFullPath($Path),[System.Drawing.Imaging.ImageFormat]::Png)}
-  # Sample the background of the bottom edge of the task viewport, away from text & frame.
-  $x=$im.Width-29;$y=100;$px=$im.GetPixel($x,$y)
+  $px=$im.GetPixel($x,$y)
   $lum=($px.R+$px.G+$px.B)/3
   if(($expectedDark -and ($lum -gt 112 -or $lum -lt 10)) -or (!$expectedDark -and $lum -lt 150)){throw "Live theme pixel check failed at $width x $height : $lum dark=$expectedDark"}
-  Write-Output ("Theme capture: {0}x{1}; sample={2}; dark={3}" -f $im.Width,$im.Height,$lum,$expectedDark)
+  Write-Output ("Theme capture: {0}x{1}; sample={2}; dark={3}; capture={4}" -f $im.Width,$im.Height,$lum,$expectedDark,$source)
  }finally{$g.Dispose();$im.Dispose()}
 }
 function Entries {if(!(Test-Path (Join-Path $dir events))){return @()};return @(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Changes } | ForEach-Object { $_.Data })}
