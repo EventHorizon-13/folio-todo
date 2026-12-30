@@ -38,10 +38,11 @@ jobs:
           Expand-Archive -LiteralPath "publish/Folio-$ver-source.zip" -DestinationPath $d
           if(!(Test-Path "$d/Folio-$ver-source/internal/updater/update.go")){throw 'Source archive incomplete'}
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: folio-windows-verified
           path: |
             Folio.exe
-            folio-windows-smoke.png
+            folio-windows-*.png
             folio-windows-metrics.json
             publish/*

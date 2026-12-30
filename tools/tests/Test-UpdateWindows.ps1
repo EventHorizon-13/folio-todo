@@ -7,7 +7,7 @@ $env:FOLIO_HOME=Join-Path $d 'synthetic-home'
 try {
  go build -buildvcs=false -mod=vendor -tags folio_update_fixture -ldflags='-s -w -H windowsgui' -o $exe ./cmd/folio
  if($LASTEXITCODE){throw 'build updater fixture'}
- go build -buildvcs=false -mod=vendor -ldflags='-s -w -H windowsgui -X folio/internal/updater.Current=0.1.2' -o $new ./cmd/folio
+ go build -buildvcs=false -mod=vendor -ldflags='-s -w -H windowsgui -X folio/internal/updater.Current=0.2.1' -o $new ./cmd/folio
  if($LASTEXITCODE){throw 'build updated fixture'}
  $w=New-Object -ComObject WScript.Shell
  New-Item $env:FOLIO_HOME -ItemType Directory -Force|Out-Null
@@ -20,7 +20,7 @@ try {
   for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 100;$p.Refresh();if($p.MainWindowTitle -like '*Folio*'){break}}
   if(!$w.AppActivate($p.Id)){throw 'could not activate test app'}
   $w.SendKeys('^u')
-  $ready=$false;for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 100;if($w.AppActivate('发现更新 v0.1.2')){$ready=$true;break}}
+  $ready=$false;for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 100;if($w.AppActivate('发现更新 v0.2.1')){$ready=$true;break}}
   if(!$ready){throw 'update confirmation not visible'}
   $w.SendKeys('{ENTER}')
   if(!$p.WaitForExit(20000)){throw 'parent did not hand off'}

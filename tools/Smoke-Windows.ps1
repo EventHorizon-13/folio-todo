@@ -1,47 +1,85 @@
-# Requires an interactive Windows desktop; never points at a real data directory.
+# Real Windows interactive GUI, strictly synthetic data.
 param([string]$Exe=(Join-Path $PSScriptRoot '..\Folio.exe'),[string]$Screenshot='')
 $ErrorActionPreference='Stop'
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('folio-smoke-'+[guid]::NewGuid().ToString('N'))
 $previous=$env:FOLIO_HOME;$env:FOLIO_HOME=$dir;$app=$null
+$themeKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$themeExisted=Test-Path $themeKey
+if(!$themeExisted){New-Item $themeKey -Force|Out-Null}
+$themeProp=Get-ItemProperty -Path $themeKey -Name AppsUseLightTheme -ErrorAction SilentlyContinue
+$prevTheme=if($themeProp){$themeProp.AppsUseLightTheme}else{$null}
+function Set-TestTheme([int]$v){New-ItemProperty -Path $themeKey -Name AppsUseLightTheme -Value $v -PropertyType DWord -Force|Out-Null}
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CaptureFolio { [StructLayout(LayoutKind.Sequential)] public struct R {public int L,T,Rt,B;} [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint f); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint data,UIntPtr extra); }'
+function Capture([string]$Path,[int]$width,[int]$height,[bool]$expectedDark){
+ [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,$width,$height,0x14)
+ Start-Sleep -Milliseconds 550
+ $r=New-Object 'CaptureFolio+R';if(![CaptureFolio]::GetWindowRect($app.MainWindowHandle,[ref]$r)){throw 'Cannot measure test window'}
+ $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
+ try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow($app.MainWindowHandle,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
+  if($Path){$im.Save([IO.Path]::GetFullPath($Path),[System.Drawing.Imaging.ImageFormat]::Png)}
+  # Sample the background of the bottom edge of the task viewport, away from text & frame.
+  $x=$im.Width-28;$y=$im.Height-75;$px=$im.GetPixel($x,$y)
+  $lum=($px.R+$px.G+$px.B)/3
+  if(($expectedDark -and $lum -gt 112) -or (!$expectedDark -and $lum -lt 150)){throw "Live theme pixel check failed at $width x $height : $lum dark=$expectedDark"}
+  Write-Output ("Theme capture: {0}x{1}; sample={2}; dark={3}" -f $im.Width,$im.Height,$lum,$expectedDark)
+ }finally{$g.Dispose();$im.Dispose()}
+}
+function Entries {if(!(Test-Path (Join-Path $dir events))){return @()};return @(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Changes } | ForEach-Object { $_.Data })}
+function Keys([string]$s,[int]$ms=250){$w.SendKeys($s);Start-Sleep -Milliseconds $ms}
 try{
+ Set-TestTheme 1
  $app=Start-Process -FilePath $Exe -PassThru
  $w=New-Object -ComObject WScript.Shell
  $alive=$false
- for($i=0;$i -lt 90;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw 'Application exited during startup'};if($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -like '*Folio*'){$alive=$true;break}}
+ for($i=0;$i -lt 100;$i++){Start-Sleep -Milliseconds 200;$app.Refresh();if($app.HasExited){throw "Application exited during startup: $($app.ExitCode)"};if($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -like '*Folio*'){$alive=$true;break}}
  if(!$alive){throw 'No Folio main window'}
  if(!($w.AppActivate($app.Id))){throw 'Session has no foreground desktop'}
  Start-Sleep -Milliseconds 350
- $w.SendKeys('^l');Start-Sleep -Milliseconds 400;$w.SendKeys('sales-fixture');$w.SendKeys('{ENTER}');Start-Sleep -Milliseconds 500
- $w.SendKeys('^n');Start-Sleep -Milliseconds 150;$w.SendKeys('smoke-task');$w.SendKeys('{ENTER}');Start-Sleep -Milliseconds 700
- $events=@(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json })
- $entries=@($events | ForEach-Object { $_.Changes } | ForEach-Object { $_.Data })
+ Keys '^l' 400;Keys 'sales-fixture';Keys '{ENTER}' 550
+ Keys '^n' 150;Keys 'smoke-task';Keys '{ENTER}' 700
+ $entries=Entries
  $ls=@($entries|Where-Object {$_.Kind -eq 'list' -and $_.Title -eq 'sales-fixture'})
  $tsk=@($entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'smoke-task'})
- if($ls.Count -ne 1 -or $tsk.Count -ne 1 -or $tsk[0].List -ne $ls[0].ID){throw 'GUI failed to create a list and task through keyboard input'}
- # Drive the real file chooser and confirmation dialog using our private test file.
- $csv=Join-Path $dir 'fixture.csv'
- [IO.File]::WriteAllText($csv,"id,title,list,done`r`n001,import-one,sales-import,false`r`n")
- $w.SendKeys('^o');Start-Sleep -Milliseconds 600;$w.SendKeys($csv);$w.SendKeys('{ENTER}');Start-Sleep -Milliseconds 600;$w.SendKeys('{ENTER}');Start-Sleep -Milliseconds 700
- $entries=@(Get-ChildItem -LiteralPath (Join-Path $dir events) -Filter '*.json' | ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Changes } | ForEach-Object { $_.Data })
- if(!($entries | Where-Object { $_.Kind -eq 'task' -and $_.Title -eq 'import-one' })){throw 'Native file picker and import confirmation did not persist CSV task'}
+ if($ls.Count -ne 1 -or $tsk.Count -ne 1 -or $tsk[0].List -ne $ls[0].ID){throw "GUI failed to create list/task: lists=$($ls.Count) tasks=$($tsk.Count)"}
+ # Native chooser and real import confirmation.
+ $csv=Join-Path $dir 'fixture.csv';[IO.File]::WriteAllText($csv,"id,title,list,done`r`n001,import-one,sales-import,false`r`n")
+ Keys '^o' 600;Keys $csv;Keys '{ENTER}' 600;Keys '{ENTER}' 700
+ if(!(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'import-one'})){throw 'Native import did not persist CSV task'}
+ # Quick search in narrow layout; enter on first built-in view (My Day).
+ Keys '^k' 500;Keys '^a';Keys '{BACKSPACE}';Keys '{ENTER}' 550
+ Keys '^n' 100
+ foreach($name in @('Review sample dimensions','Confirm delivery dates','Check drawing revision','Prepare sample quotation','Verify packing list')){Keys $name 50;Keys '{ENTER}' 170}
+ $todayEntries=@(Entries|Where-Object {$_.Kind -eq 'task' -and $_.Title -eq 'Review sample dimensions' -and $_.Day})
+ if($todayEntries.Count -ne 1 -or $todayEntries[0].List -ne $ls[0].ID){throw 'My Day or salesperson destination not persisted'}
+ # Star and round completion buttons are real clickable regions. At narrow layout
+ # first task begins ~150px under window top. Search known title by selecting list row via click.
+ [void][CaptureFolio]::SetWindowPos($app.MainWindowHandle,[IntPtr]::Zero,20,20,485,686,0x14)
+ Start-Sleep -Milliseconds 400
+ $r=New-Object 'CaptureFolio+R';[void][CaptureFolio]::GetWindowRect($app.MainWindowHandle,[ref]$r)
+ [void][CaptureFolio]::SetCursorPos($r.Rt-57,$r.T+163);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ if(!(Entries|Where-Object {$_.Priority -eq 'high'})){throw 'Clicking star did not save importance'}
+ [void][CaptureFolio]::SetCursorPos($r.L+45,$r.T+163);[CaptureFolio]::mouse_event(2,0,0,0,[UIntPtr]::Zero);[CaptureFolio]::mouse_event(4,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 350
+ if(!(Entries|Where-Object {$_.Done -eq $true})){throw 'Clicking round control did not save completion'}
+ Capture 'folio-windows-light-narrow.png' 485 686 $false
+ $app.Refresh()
+ Set-TestTheme 0;Start-Sleep -Milliseconds 2700
+ Capture 'folio-windows-dark-narrow.png' 485 686 $true
+ Capture 'folio-windows-dark-wide.png' 980 700 $true
+ Set-TestTheme 1;Start-Sleep -Milliseconds 2700
+ Capture 'folio-windows-light-wide.png' 980 700 $false
+ if($Screenshot){Copy-Item 'folio-windows-dark-narrow.png' $Screenshot -Force}
  $app.Refresh()
  $moduleNames=@($app.Modules|ForEach-Object {$_.ModuleName})
  $bad=@($moduleNames|Where-Object {$_ -match '(?i)(WebView2|libcef|electron|Qt[56]WebEngine|mshtml\.dll)'})
  $children=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$app.Id) | ForEach-Object {$_.Name})
  if($bad.Count -or $children.Count){throw ("Unexpected browser module/child process: "+($bad -join ',')+' '+($children -join ','))}
  $samples=@(1..5|ForEach-Object {Start-Sleep -Milliseconds 600;$app.Refresh();[pscustomobject]@{workingSetMiB=[math]::Round($app.WorkingSet64/1MB,2);privateMiB=[math]::Round($app.PrivateMemorySize64/1MB,2)}})
- [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Two synthetic tasks after UI import, five idle samples';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
- if($Screenshot){
-  Add-Type -AssemblyName System.Drawing
-  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CaptureFolio { [StructLayout(LayoutKind.Sequential)] public struct R {public int L,T,Rt,B;} [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out R r); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint f); }'
-  $r=New-Object 'CaptureFolio+R'; if(![CaptureFolio]::GetWindowRect($app.MainWindowHandle,[ref]$r)){throw 'Cannot measure test window'}
-  $im=New-Object System.Drawing.Bitmap ($r.Rt-$r.L),($r.B-$r.T);$g=[System.Drawing.Graphics]::FromImage($im)
-  try{$dc=$g.GetHdc();try{if(![CaptureFolio]::PrintWindow($app.MainWindowHandle,$dc,2)){throw 'Window-only capture failed'}}finally{$g.ReleaseHdc($dc)}
-  $im.Save([IO.Path]::GetFullPath($Screenshot),[System.Drawing.Imaging.ImageFormat]::Png)}finally{$g.Dispose();$im.Dispose()}
- }
- Write-Output ("PASS: GUI -> create list -> create task -> durable record. Working set: {0:N1} MiB, private: {1:N1} MiB at one idle sample." -f ($app.WorkingSet64/1MB),($app.PrivateMemorySize64/1MB))
+ [ordered]@{os=[Environment]::OSVersion.VersionString;scenario='Seven synthetic tasks; light wide after live theme and layout changes';samples=$samples;browserModules=$bad;childProcesses=$children} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 folio-windows-metrics.json
+ Write-Output ("PASS: native GUI, quick list selection, My Day, star, completion, import, light/dark live, wide/narrow. Working set: {0:N1} MiB, private: {1:N1} MiB." -f ($app.WorkingSet64/1MB),($app.PrivateMemorySize64/1MB))
 }finally{
  if($app -and !$app.HasExited){$null=$app.CloseMainWindow();$null=$app.WaitForExit(2500);if(!$app.HasExited){$app.Kill()}}
+ if($null -ne $prevTheme){Set-TestTheme $prevTheme}else{Remove-ItemProperty -Path $themeKey -Name AppsUseLightTheme -ErrorAction SilentlyContinue}
  $env:FOLIO_HOME=$previous
  if(Test-Path $dir){Remove-Item -LiteralPath $dir -Recurse -Force}
 }

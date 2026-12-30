@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 const Inbox = "00000000000000000000000000000001"
 const maxEvent = 12 << 20
 
@@ -41,6 +41,7 @@ type Record struct {
 	Completed string          `json:",omitempty"`
 	Created   string          `json:",omitempty"`
 	Priority  string          `json:",omitempty"`
+	Day       string          `json:",omitempty"`
 	Done      bool            `json:",omitempty"`
 	Archived  bool            `json:",omitempty"`
 	Tags      []string        `json:",omitempty"`

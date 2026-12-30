@@ -22,7 +22,7 @@ import (
 
 const Repo = "EventHorizon-13/folio-todo"
 
-var Current = "0.1.1" // override only when compiling release-test fixtures
+var Current = "0.2.0" // override only when compiling release-test fixtures
 const Limit = 64 << 20
 const Asset = "Folio-Windows-x64.exe"
 

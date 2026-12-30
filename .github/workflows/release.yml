@@ -54,7 +54,7 @@ jobs:
         with:
           name: stable-windows-evidence
           path: |
-            folio-windows-smoke.png
+            folio-windows-*.png
             folio-windows-metrics.json
   publish:
     needs: verify

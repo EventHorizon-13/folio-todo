@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 	"unsafe"
@@ -21,16 +20,15 @@ import (
 var mainW *walk.MainWindow
 var sidebar, items *walk.ListBox
 var input, find *walk.LineEdit
-var heading, sub, status, detail *walk.Label
+var status *walk.Label
 var lists, rows []engine.Versioned
-var current = engine.Inbox
+var current = engine.ViewToday
+var targetList = engine.Inbox
+var schedule engine.SyncSchedule
 var locked, showArchive, syncing bool
 var store *engine.Store
 var remote engine.Remote
-var bg = walk.RGB(248, 248, 243)
-var ink = walk.RGB(29, 49, 48)
-var muted = walk.RGB(80, 101, 94)
-var accent = walk.RGB(26, 117, 93)
+var bg, ink, muted, accent walk.Color
 var ctx, cancel = context.WithCancel(context.Background())
 
 func messageOwner() walk.Form {
@@ -84,68 +82,25 @@ func main() {
 		errBox(fmt.Errorf("同步设置读取失败，已停用同步：%w", e))
 		remote = engine.Remote{}
 	}
-	st := &styler{}
-	menus := []MenuItem{Menu{Text: "文件(&F)", Items: []MenuItem{act("导入任务或恢复备份…", importFile, walk.KeyO), act("导出完整备份…", backup, walk.KeyB), Separator{}, act("退出", func() { mainW.Close() }, 0)}}, Menu{Text: "任务(&T)", Items: []MenuItem{act("新增任务", func() { input.SetFocus() }, walk.KeyN), act("编辑详情…", editTask, walk.KeyE), act("完成 / 恢复", toggle, walk.KeyD), act("归档 / 取回", archive, 0), act("切换当前列表的归档视图", func() { showArchive = !showArchive; refreshTasks() }, 0), act("合并冲突：采用选中版本…", resolve, 0)}}, Menu{Text: "列表(&L)", Items: []MenuItem{act("查找销售或列表", func() { find.SetFocus(); find.SetTextSelection(0, -1) }, walk.KeyK), act("新建列表…", func() { editList(false) }, walk.KeyL), act("重命名列表…", func() { editList(true) }, 0)}}, Menu{Text: "同步(&S)", Items: []MenuItem{act("设置 OpenList / WebDAV…", configSync, 0), act("立即同步", syncNow, walk.KeyR)}}, Menu{Text: "帮助(&H)", Items: []MenuItem{act("检查更新…", checkUpdate, walk.KeyU), act("导入与快捷键", func() {
-		notify("拾页待办 · Folio", "Ctrl+K 搜索销售，回车切换列表。Ctrl+N 写任务，回车保存。双击任务编辑或换列表。\n\nMicrosoft To Do：先按随包 README 运行导出助手，随后导入 JSON；也支持 .tdl、todo.txt 和 UTF-8 CSV。同步自愿开启；不会访问微软账号或删除云端文件。")
-	}, 0)}}}
-	e = (MainWindow{AssignTo: &mainW, Title: "拾页待办 · Folio", MinSize: Size{780, 475}, Size: Size{990, 635}, Font: Font{Family: "Microsoft YaHei UI", PointSize: 10}, MenuItems: menus, Background: SolidColorBrush{Color: bg}, Layout: HBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
-		Composite{MinSize: Size{204, 0}, MaxSize: Size{260, 0}, Background: SolidColorBrush{Color: walk.RGB(233, 239, 231)}, Layout: VBox{Margins: Margins{16, 22, 16, 14}, Spacing: 10}, Children: []Widget{Label{Text: "F O L I O   /   拾 页", TextColor: accent, Font: Font{Family: "Microsoft YaHei UI", PointSize: 13, Bold: true}}, Label{Text: "我的列表", TextColor: ink, Font: Font{Family: "Microsoft YaHei UI", PointSize: 19, Bold: true}}, LineEdit{AssignTo: &find, CueBanner: "搜索销售或列表   Ctrl+K", OnTextChanged: func() {
-			if !locked {
-				refreshLists(false)
-			}
-		}, OnKeyDown: func(k walk.Key) {
-			if k == walk.KeyReturn && len(lists) > 0 {
-				sidebar.SetCurrentIndex(0)
-				current = lists[0].ID
-				refreshTasks()
-				input.SetFocus()
-			}
-		}}, ListBox{AssignTo: &sidebar, Model: []string{}, OnCurrentIndexChanged: func() {
-			if locked || sidebar == nil {
-				return
-			}
-			i := sidebar.CurrentIndex()
-			if i >= 0 && i < len(lists) {
-				current = lists[i].ID
-				showArchive = false
-				refreshTasks()
-			}
-		}}, PushButton{Text: "＋ 新建列表", OnClicked: func() { editList(false) }}}},
-		Composite{StretchFactor: 4, Background: SolidColorBrush{Color: bg}, Layout: VBox{Margins: Margins{24, 20, 24, 12}, Spacing: 9}, Children: []Widget{Label{Text: "工作台   /   任务", TextColor: accent}, Label{AssignTo: &heading, Text: "收件箱", TextColor: ink, Font: Font{Family: "Microsoft YaHei UI", PointSize: 23, Bold: true}}, Label{AssignTo: &sub, Text: "本地工作区", TextColor: muted}, Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{LineEdit{AssignTo: &input, StretchFactor: 4, CueBanner: "输入待办，按 Enter 添加到当前列表", OnKeyDown: func(k walk.Key) {
-			if k == walk.KeyReturn {
-				addTask()
-			}
-		}}, PushButton{Text: "添加", OnClicked: addTask}}}, ListBox{AssignTo: &items, Model: []string{}, ItemStyler: st, OnItemActivated: editTask, OnCurrentIndexChanged: preview}, Label{AssignTo: &detail, Text: "双击任务查看详情", TextColor: muted}, Composite{Layout: HBox{MarginsZero: true}, Children: []Widget{PushButton{Text: "完成 / 恢复", OnClicked: toggle}, PushButton{Text: "编辑…", OnClicked: editTask}, HSpacer{}, PushButton{Text: "导入…", OnClicked: importFile}, PushButton{Text: "同步", OnClicked: syncNow}}}, Label{AssignTo: &status, Text: "本地已就绪　·　未启用云同步", TextColor: muted}}}}}).Create()
-	if e != nil {
+	if e = createWorkspace(); e != nil {
 		errBox(e)
 		return
 	}
 	defer cancel()
 	refreshLists(true)
 	mainW.Show()
+	responsive()
 	signalReady()
 	input.SetFocus()
-	if remote.Base != "" {
-		syncNow()
+	schedule.Configure(time.Now(), remote.Base != "")
+	if schedule.Enabled {
+		runSync()
 	}
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				mainW.Synchronize(func() {
-					if remote.Base != "" {
-						syncNow()
-					}
-				})
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	startWorkspaceWatch()
+	mainW.Activating().Attach(func() { schedule.Wake(time.Now()); tryAutoSync(); checkSystemTheme() })
 	mainW.Run()
 }
+
 func refreshLists(selectActive bool) {
 	if mainW == nil || sidebar == nil || items == nil || locked {
 		return
@@ -154,50 +109,81 @@ func refreshLists(selectActive bool) {
 	vs := store.Heads()
 	q := strings.ToLower(strings.TrimSpace(find.Text()))
 	lists = nil
-	var names []string
+	navRows = nil
+	for _, v := range smartRows {
+		if q == "" || strings.Contains(strings.ToLower(v.title), q) {
+			navRows = append(navRows, v)
+		}
+	}
 	for _, v := range vs {
-		if v.Kind == "list" && !v.Archived && strings.Contains(strings.ToLower(v.Title), q) {
+		if v.Kind == "list" && !v.Archived {
 			lists = append(lists, v)
 		}
 	}
-	sort.SliceStable(lists, func(i, j int) bool { return lists[i].ID == engine.Inbox && lists[j].ID != engine.Inbox })
-	sel := -1
-	for i, v := range lists {
-		n := v.Title
-		if v.Conflict {
-			n += "  [冲突]"
+	// Inbox first, then the existing sorted sales lists.
+	for _, v := range lists {
+		if v.ID == engine.Inbox && strings.Contains(strings.ToLower(v.Title), q) {
+			navRows = append(navRows, navRow{v.ID, v.Title, "inbox"})
 		}
-		names = append(names, n)
-		if v.ID == current {
+	}
+	for _, v := range lists {
+		if v.ID != engine.Inbox && strings.Contains(strings.ToLower(v.Title), q) {
+			name := v.Title
+			if v.Conflict {
+				name += " · 冲突"
+			}
+			navRows = append(navRows, navRow{v.ID, name, "list"})
+		}
+	}
+	navNames := make([]string, len(navRows))
+	sel := -1
+	for i, v := range navRows {
+		navNames[i] = v.title
+		if v.id == current {
 			sel = i
 		}
 	}
-	sidebar.SetModel(names)
+	sidebar.SetModel(navNames)
 	if sel >= 0 {
 		sidebar.SetCurrentIndex(sel)
-	} else if selectActive && len(lists) > 0 {
-		sel = 0
+	} else if selectActive && len(navRows) > 0 && q == "" {
+		current = navRows[0].id
 		sidebar.SetCurrentIndex(0)
-		current = lists[0].ID
 	}
 	locked = false
 	refreshTasks()
 }
+
 func refreshTasks() {
 	if items == nil || locked {
 		return
 	}
+	var keep string
+	if v, ok := selected(); ok {
+		keep = v.ID
+	}
 	locked = true
 	heads := store.Heads()
-	var title string
-	var names []string
-	rows = nil
-	pending, done := 0, 0
+	listNames = map[string]string{}
 	for _, v := range heads {
-		if v.Kind == "list" && v.ID == current {
-			title = v.Title
+		if v.Kind == "list" {
+			listNames[v.ID] = v.Title
 		}
-		if v.Kind == "task" && v.List == current && v.Archived == showArchive {
+	}
+	viewTitle = displayTitle(current)
+	if showArchive {
+		viewTitle += " · 归档"
+	}
+	today := engine.DateKey(time.Now())
+	rows = nil
+	names := []string{}
+	pending, done := 0, 0
+	keepIndex := -1
+	for _, v := range heads {
+		if engine.InView(v.Record, current, today, showArchive) {
+			if v.ID == keep {
+				keepIndex = len(rows)
+			}
 			rows = append(rows, v)
 			names = append(names, v.Title)
 			if v.Done {
@@ -207,19 +193,37 @@ func refreshTasks() {
 			}
 		}
 	}
+	if current == engine.ViewToday {
+		viewSubtitle = dayLabel(time.Now())
+	} else {
+		viewSubtitle = fmt.Sprintf("%d 项待办  ·  %d 项已完成", pending, done)
+	}
 	items.SetModel(names)
-	if title == "" {
-		title = "收件箱"
+	if keepIndex >= 0 {
+		items.SetCurrentIndex(keepIndex)
 	}
-	if showArchive {
-		title += " · 归档"
-	}
-	heading.SetText(title)
-	sub.SetText(fmt.Sprintf("%d 项待办   ·   %d 项已完成", pending, done))
 	locked = false
+	if emptyState != nil {
+		emptyState.SetVisible(len(rows) == 0)
+		items.SetVisible(len(rows) != 0)
+	}
+	if header != nil {
+		header.Invalidate()
+	}
+	if targetButton != nil {
+		targetButton.SetVisible(engine.IsSmart(current))
+		targetButton.Invalidate()
+	}
+	if sidebar != nil {
+		sidebar.Invalidate()
+	}
 	preview()
 }
+
 func selected() (engine.Versioned, bool) {
+	if items == nil {
+		return engine.Versioned{}, false
+	}
 	i := items.CurrentIndex()
 	if i < 0 || i >= len(rows) {
 		return engine.Versioned{}, false
@@ -227,105 +231,35 @@ func selected() (engine.Versioned, bool) {
 	return rows[i], true
 }
 func preview() {
-	if locked || items == nil || detail == nil {
+	if items == nil || locked {
 		return
 	}
-	v, ok := selected()
-	if !ok {
-		detail.SetText("双击任务可编辑详情、步骤和所属列表")
-		return
-	}
-	s := strings.Join(strings.Fields(v.Notes), " ")
-	if len([]rune(s)) > 65 {
-		s = string([]rune(s)[:65]) + "…"
-	}
-	if s == "" {
-		s = "没有备注"
-	}
-	detail.SetText(s)
-}
-
-type styler struct{}
-
-func (*styler) ItemHeightDependsOnWidth() bool { return false }
-func (*styler) DefaultItemHeight() int {
-	d := 96
-	if items != nil {
-		d = items.DPI()
-	}
-	return walk.IntFrom96DPI(50, d)
-}
-func (s *styler) ItemHeight(i, w int) int { return s.DefaultItemHeight() }
-func (*styler) StyleItem(s *walk.ListItemStyle) {
-	i := s.Index()
-	if i < 0 || i >= len(rows) {
-		return
-	}
-	v := rows[i]
-	s.DrawBackground()
-	b := s.BoundsPixels()
-	d := 96
-	if items != nil {
-		d = items.DPI()
-	}
-	dx := func(v int) int { return walk.IntFrom96DPI(v, d) }
-	b.X += dx(12)
-	b.Width -= dx(22)
-	b.Y += dx(3)
-	b.Height = dx(23)
-	t := "○   " + v.Title
-	if v.Done {
-		t = "✓   " + v.Title
-	}
-	s.DrawText(t, b, walk.TextSingleLine|walk.TextVCenter|walk.TextEndEllipsis|walk.TextNoPrefix)
-	b.X += dx(22)
-	b.Width -= dx(22)
-	b.Y += dx(22)
-	b.Height = dx(20)
-	meta := []string{}
-	if v.Conflict {
-		meta = append(meta, "冲突副本")
-	}
-	if v.Done {
-		meta = append(meta, "已完成")
+	items.Invalidate()
+	if v, ok := selected(); ok {
+		msg := v.Title
+		if v.Notes != "" {
+			msg += "\n" + v.Notes
+		}
+		items.SetToolTipText(msg)
 	} else {
-		meta = append(meta, "待办")
+		items.SetToolTipText("双击任务查看详情；左侧圆圈完成任务，右侧星标标记重要")
 	}
-	if v.Due != "" {
-		m := v.Due
-		if len(m) > 10 && m[4] == '-' {
-			m = m[:10]
-		}
-		meta = append(meta, "截止 "+m)
-	}
-	if len(v.Steps) > 0 {
-		n := 0
-		for _, x := range v.Steps {
-			if x.Done {
-				n++
-			}
-		}
-		meta = append(meta, fmt.Sprintf("步骤 %d/%d", n, len(v.Steps)))
-	}
-	if len(v.Tags) > 0 {
-		meta = append(meta, strings.Join(v.Tags, " / "))
-	}
-	s.DrawText(strings.Join(meta, "   ·   "), b, walk.TextSingleLine|walk.TextVCenter|walk.TextEndEllipsis|walk.TextNoPrefix)
 }
+
 func changed(c engine.Change) {
 	if e := store.Save(c); e != nil {
 		errBox(e)
 		return
 	}
 	refreshLists(false)
-	status.SetText("已保存到本机")
+	localChanged()
 }
 func addTask() {
 	s := strings.TrimSpace(input.Text())
 	if s == "" {
 		return
 	}
-	e := store.Save(engine.Change{Data: engine.Record{ID: engine.ID(), Kind: "task", List: current, Title: s, Created: engine.Now()}})
+	e := store.Save(engine.Change{Data: engine.Record{ID: engine.ID(), Kind: "task", List: destination(), Title: s, Created: engine.Now(), Day: newTaskDay(), Priority: newTaskPriority()}})
 	if e != nil {
 		errBox(e)
 		return
@@ -333,8 +267,18 @@ func addTask() {
 	input.SetText("")
 	showArchive = false
 	refreshTasks()
-	status.SetText("已保存到本机")
+	localChanged()
 	input.SetFocus()
+}
+func starTask() {
+	if v, ok := selected(); ok {
+		changed(engine.Star(v))
+	}
+}
+func dayTask() {
+	if v, ok := selected(); ok {
+		changed(engine.SetMyDay(v, engine.DateKey(time.Now())))
+	}
 }
 func toggle() {
 	if v, ok := selected(); ok {
@@ -374,13 +318,18 @@ func dialog(title string, widgets []Widget, check func() bool) bool {
 			dlg.Accept()
 		}
 	}}, PushButton{AssignTo: &cancel, Text: "取消", OnClicked: func() { dlg.Cancel() }}}})
-	n, e := (Dialog{AssignTo: &dlg, Title: title, DefaultButton: &ok, CancelButton: &cancel, MinSize: Size{455, 0}, Layout: VBox{Margins: Margins{16, 14, 16, 14}, Spacing: 7}, Children: widgets}).Run(mainW)
+	e := (Dialog{AssignTo: &dlg, Title: title, DefaultButton: &ok, CancelButton: &cancel, MinSize: Size{400, 0}, Font: Font{Family: "Microsoft YaHei UI", PointSize: 10}, Layout: VBox{Margins: Margins{20, 18, 20, 18}, Spacing: 9}, Children: widgets}).Create(mainW)
 	if e != nil {
 		errBox(e)
+		return false
 	}
-	return n == walk.DlgCmdOK
+	styleDialog(dlg)
+	return dlg.Run() == walk.DlgCmdOK
 }
 func editList(rename bool) {
+	if rename && engine.IsSmart(current) {
+		return
+	}
 	var widget *walk.LineEdit
 	var v engine.Versioned
 	t := "新建销售列表"
@@ -410,8 +359,11 @@ func editList(rename bool) {
 		return
 	}
 	current = c.Data.ID
+	targetList = current
 	find.SetText("")
 	refreshLists(true)
+	localChanged()
+	closeNarrowNav()
 	input.SetFocus()
 }
 func editTask() {
@@ -505,7 +457,11 @@ func importFile() {
 		return
 	}
 	refreshLists(true)
-	status.SetText("导入完成 · 原始文件副本已保存在本机")
+	if engine.IsSmart(current) && len(rows) == 0 {
+		current = engine.ViewAll
+		refreshLists(true)
+	}
+	localChanged()
 }
 func backup() {
 	dlg := new(walk.FileDialog)
@@ -589,6 +545,7 @@ func configSync() {
 			return
 		}
 		remote = engine.Remote{}
+		schedule.Configure(time.Now(), false)
 		status.SetText("仅本地 · 同步已停用")
 		return
 	}
@@ -605,7 +562,8 @@ func configSync() {
 		return
 	}
 	remote = addr
-	syncNow()
+	schedule.Configure(time.Now(), true)
+	runSync()
 }
 func syncNow() {
 	if syncing || checkingUpdate {
@@ -613,6 +571,25 @@ func syncNow() {
 	}
 	if remote.Base == "" {
 		configSync()
+		return
+	}
+	runSync()
+}
+func tryAutoSync() {
+	if !checkingUpdate && schedule.Ready(time.Now()) {
+		runSync()
+	}
+}
+func localChanged() {
+	schedule.Changed(time.Now())
+	if remote.Base != "" {
+		status.SetText("已保存 · 等待同步")
+	} else {
+		status.SetText("已保存到本机")
+	}
+}
+func runSync() {
+	if syncing || checkingUpdate || remote.Base == "" || !schedule.Begin(time.Now()) {
 		return
 	}
 	syncing = true
@@ -627,13 +604,19 @@ func syncNow() {
 		}
 		mainW.Synchronize(func() {
 			syncing = false
+			schedule.Finish(time.Now(), e == nil)
 			refreshLists(false)
 			if e != nil {
-				status.SetText("未同步 · " + e.Error())
+				status.SetText("离线或连接失败 · 将自动重试")
 				status.SetToolTipText(e.Error())
 				return
 			}
-			status.SetText(fmt.Sprintf("已同步 %s   ·   收到 %d，发送 %d", time.Now().Format("15:04"), res.Pulled, res.Pushed))
+			status.SetToolTipText(fmt.Sprintf("最近同步：收到 %d，发送 %d", res.Pulled, res.Pushed))
+			if schedule.Dirty {
+				status.SetText("已保存 · 等待下一次同步")
+			} else {
+				status.SetText("自动同步 · " + time.Now().Format("15:04"))
+			}
 		})
 	}()
 }
