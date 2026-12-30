@@ -1,0 +1,6 @@
+/Folio.exe
+/release/
+folio-windows-*.png
+folio-windows-*.json
+*.pdb
+*.test.exe
